@@ -1,0 +1,278 @@
+// =====================================================================
+//  MacBook Air M2 (sin ventilador) - Conveccion natural conjugada 2D
+//  ---------------------------------------------------------------------
+//  * Aire exterior: Navier-Stokes incompresible + aproximacion de
+//    Boussinesq (flotacion), metodo de proyeccion de Chorin con
+//    caracteristicas para el termino convectivo (como en clase).
+//  * Temperatura en TODO el dominio (aire + solidos), conduccion
+//    conjugada: rho*c*(dT/dt + u.grad T) = div(k grad T) + Q
+//    con transporte por caracteristicas y difusion implicita.
+//  * Radiacion de la carcasa al ambiente (explicita, en Kelvin).
+//
+//  Uso:  FreeFem++ -nw macbook_ns_termico.edp [opciones]
+//    -diseno 0|1|2 0 = original, 1 = pad termico escudo-tapa (diseno A),
+//                  2 = pad + difusor de cobre (diseno B)
+//    -gap   g      holgura bajo el portatil [mm] (1 = patas originales)
+//    -wsoc  W      ancho (direccion z) del SoC y la pasta [m]
+//    -fmasa F      factor de reduccion de la capacidad termica de los
+//                  solidos (1 = real). No altera el estado estacionario.
+//    -tfin  t      tiempo final simulado [s]
+//    -tcarga t     instante en que termina la carga (enfriamiento)
+//    -dt    dt     paso de tiempo maximo [s]
+//    -tsnap t      intervalo entre capturas [s]
+//    -tag   s      sufijo para los ficheros de salida
+// =====================================================================
+
+include "geometria_macbook.idp"
+
+// --------------------------- opciones --------------------------------
+int    diseno = getARGV("-diseno", 0);
+real   Wsoc   = getARGV("-wsoc", 0.02);
+real   Fmasa  = getARGV("-fmasa", 1.);
+real   tfin   = getARGV("-tfin", 600.);
+real   tcarga = getARGV("-tcarga", 1.e30);
+real   dtmax  = getARGV("-dt", 0.02);
+real   tsnap  = getARGV("-tsnap", 60.);
+string tag    = getARGV("-tag", "d" + diseno);
+real   cflObj = 0.9;                 // numero de Courant objetivo
+
+// --------------------------- datos fisicos ---------------------------
+real Tinf  = 26.;                    // ambiente [C] (medido)
+real TK    = 273.15;
+real grav  = 9.81;
+real beta  = 1./(Tinf + TK);         // gas ideal [1/K]
+real nu    = 1.6e-5;                 // viscosidad cinematica aire [m2/s]
+real sigma = 5.670374e-8;            // Stefan-Boltzmann
+real emis  = 0.8;                    // emisividad aluminio anodizado
+
+// Potencias (W, del equipo real) -> por unidad de profundidad (W/m)
+real PSoC   = 6.8;     // CPU+GPU medido con powermetrics (media en carga)
+real PPCB   = 1.0;     // DRAM, PMIC, SSD y resto de la placa (estimado)
+real PBat   = 0.5;     // perdidas de carga de la bateria (estimado)
+real PSoCr  = 0.1, PPCBr = 0.5;      // reposo tras la carga (enfriamiento)
+
+// Materiales, en el orden de reg[]:
+// Aire, Chasis Al, Aire int., Bateria, Trackpad, PCB, SoC, Pasta, Escudo, Pad
+real[int] rho = [1.16, 2700, 1.16, 2100, 2200, 1850, 2330, 2500, 7000, 1.16];
+real[int] cp  = [1007, 900,  1007, 1000, 800,  1100, 700,  1000, 500,  1007];
+real[int] kx  = [0.026, 167, 0.026, 25,  1.0,  35,   130,  3,    160,  0.026];
+real[int] ky  = [0.026, 167, 0.026, 1.0, 1.0,  0.5,  130,  3,    15,   0.026];
+if (diseno >= 1) {             // A: pad termico 12.8 W/mK (Thermalright Odyssey)
+    rho[9] = 3000; cp[9] = 1000; kx[9] = 12.8; ky[9] = 12.8;
+}
+
+// --------------------------- espacios --------------------------------
+fespace Vh(Th, P1);            // temperatura (dominio completo)
+fespace Ph(Th, P0);            // propiedades por region
+fespace Vf(Thf, P1);           // velocidad y presion (aire exterior)
+fespace Pf(Thf, P0);
+
+// Modelo 2.5D: cada region tiene una profundidad W (direccion z, normal al
+// corte). La ecuacion de la energia se escribe como la de una aleta de
+// seccion variable:  W rho c (dT/dt + u.grad T) = div(W K grad T) + W Q
+// Aire ext., chasis, aire int., bateria, trackpad, PCB, SoC, pasta, escudo, pad
+real Wext = 0.304;                                   // ancho del portatil
+real[int] Wz = [Wext, Wext, 0.29, 0.25, 0.13, 0.10, Wsoc, Wsoc, 0.08, 0.04];
+if (diseno >= 2) {             // B: difusor de cobre en lugar del escudo de acero
+    rho[8] = 8930; cp[8] = 385; kx[8] = 390; ky[8] = 390; Wz[8] = 0.15;
+}
+Ph Wd = 0;
+for (int i = 0; i < reg.n; i++) Wd = Wd + (region == reg[i]) * Wz[i];
+
+Ph rhoc = 0, rhocReal = 0, Kx = 0, Ky = 0;
+for (int i = 0; i < reg.n; i++) {
+    real esc = (i == 0) ? 1. : 1./Fmasa;          // solo solidos/aire interno
+    rhoc     = rhoc     + (region == reg[i]) * rho[i]*cp[i]*esc*Wz[i];   // W*rho*c
+    rhocReal = rhocReal + (region == reg[i]) * rho[i]*cp[i]*Wz[i];
+    Kx = Kx + (region == reg[i]) * kx[i]*Wz[i];                          // W*k
+    Ky = Ky + (region == reg[i]) * ky[i]*Wz[i];
+}
+real ASoC = int2d(Th, rSoC)(1.), APCB = int2d(Th, rPCB)(1.), ABat = int2d(Th, rBat)(1.);
+Ph Qv;
+func real fuentes(real ps, real pp, real pb) {
+    // W*Q = P/A2D: la potencia total no depende de la profundidad elegida
+    Qv = (region == rSoC)*ps/ASoC + (region == rPCB)*pp/APCB + (region == rBat)*pb/ABat;
+    return int2d(Th)(Qv);                          // potencia total [W]
+}
+real Ptot = fuentes(PSoC, PPCB, PBat);
+
+// Mascaras nodales para estadisticas
+Vh mSoC = 0, mAl = 0;
+for (int k = 0; k < Th.nt; k++) {
+    if (Th[k].region == rSoC)    for (int j = 0; j < 3; j++) mSoC[][Th[k][j]] = 1;
+    if (Th[k].region == rChasis) for (int j = 0; j < 3; j++) mAl[][Th[k][j]]  = 1;
+}
+Vh mBot = abs(y - yb*mm) < 1.e-9, mTop = abs(y - (yb+H)*mm) < 1.e-9;
+
+// --------------------------- incognitas ------------------------------
+Vf u = 0, v = 0, p = 0, us, vs, phi, uold, vold, fu, fv, Tf, w;
+Vh T = Tinf, Told, Tst, ug = 0, vg = 0, wT;
+
+matrix IVh = interpolate(Vh, Vf, inside = 1);  // velocidad aire -> malla global
+matrix ITf = interpolate(Vf, Vh);              // temperatura -> malla fluido
+Vh mFl = 0;                                     // 1 en nodos del aire exterior
+for (int k = 0; k < Th.nt; k++)
+    if (Th[k].region == rAire) for (int j = 0; j < 3; j++) mFl[][Th[k][j]] = 1;
+
+real dt = dtmax;
+
+// --------------------------- formas variacionales --------------------
+// Momento (misma matriz para u y v): Dirichlet nulo en mesa y portatil,
+// condicion natural (do-nothing) en laterales y techo abiertos.
+varf vMom(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
+                + on(lMesa, lPort, lBase, a = 0);
+// Correccion de presion: Lap(phi) = div(U*)/dt, phi = 0 en fronteras abiertas
+varf vPhi(a, w) = int2d(Thf)(dx(a)*dx(w) + dy(a)*dy(w)) + on(lLat, lSup, a = 0);
+// Matrices auxiliares para construir los segundos miembros como productos
+// matriz-vector (equivalente a ensamblar las formas lineales en cada paso)
+varf vM(a, w)   = int2d(Thf)(a*w);                       // masa
+varf vBx(a, w)  = int2d(Thf)(dx(a)*w);                   // (dx a, w)
+varf vBy(a, w)  = int2d(Thf)(dy(a)*w);                   // (dy a, w)
+varf vML(a, w)  = int2d(Thf, qft = qf1pTlump)(a*w);      // masa condensada
+varf vBCu(a, w) = on(lMesa, lPort, lBase, a = 1);        // nodos Dirichlet u
+varf vBCp(a, w) = on(lLat, lSup, a = 1);                 // nodos Dirichlet phi
+matrix Mf = vM(Vf, Vf), Bx = vBx(Vf, Vf), By = vBy(Vf, Vf);
+real[int] mlump = vML(0, Vf);  { matrix ML = vML(Vf, Vf); mlump = ML.diag; }
+real[int] libU = vBCu(0, Vf, tgv = 1); libU = -libU; libU += 1.;  // 0 en Dirichlet
+real[int] libP = vBCp(0, Vf, tgv = 1); libP = -libP; libP += 1.;
+
+// Energia: caracteristicas + difusion implicita; T = Tinf en laterales
+// (entrada de aire ambiente), flujo nulo en mesa y techo, radiacion
+// explicita en la carcasa superior, frontal y trasera (etiqueta 4).
+varf vT(a, wT)   = int2d(Th)(rhoc*a*wT/dt + Kx*dx(a)*dx(wT) + Ky*dy(a)*dy(wT))
+                 + on(lLat, a = Tinf);
+varf vMrc(a, wT) = int2d(Th)(rhoc*a*wT);                 // masa rho*c
+varf vMb(a, wT)  = int1d(Th, lPort)(Wext*a*wT);          // masa de contorno (x W)
+varf vQ(a, wT)   = int2d(Th)(Qv*wT);
+varf vBCT(a, wT) = on(lLat, a = 1);
+varf vBCTv(a, wT)= on(lLat, a = Tinf);
+matrix Mrc = vMrc(Vh, Vh), Mb = vMb(Vh, Vh);
+real[int] bQ = vQ(0, Vh);
+real[int] libT = vBCT(0, Vh, tgv = 1); libT = -libT; libT += 1.;
+real[int] valT = vBCTv(0, Vh);                           // tgv*Tinf
+
+matrix Amom, AT;
+matrix Aphi = vPhi(Vf, Vf, solver = UMFPACK);
+func int montar() {
+    Amom = vMom(Vf, Vf, solver = UMFPACK);
+    AT   = vT(Vh, Vh, solver = UMFPACK);
+    return 0;
+}
+montar();
+
+// --------------------------- comprobaciones previas -------------------
+cout << "================ MacBook Air M2 - NS + energia ================" << endl;
+cout << " diseno = " << diseno << "  Wsoc = " << Wsoc << " m  Fmasa = " << Fmasa << endl;
+cout << " Malla global " << Th.nv << " nodos; aire " << Thf.nv << " nodos" << endl;
+cout << " Potencia total integrada = " << Ptot << " W (esperado "
+     << PSoC + PPCB + PBat << " W)" << endl;
+cout << " Long. etiqueta 4 = " << int1d(Th, lPort)(1.)/mm << " mm (esperado "
+     << L + 2*H << ")" << endl;
+cout << " Long. etiqueta 5 = " << int1d(Th, lBase)(1.)/mm << " mm" << endl;
+
+// --------------------------- ficheros de salida ----------------------
+ofstream serie("serie_" + tag + ".txt");
+serie << "# t[s] t_real[s] dt TSoCmax TSoCmed TAlmax TbaseMed TbaseMax TtopMed TtopMax "
+      << "Umax CFL Pin Prad Pconv dEdt dTdtmax Psup" << endl;
+
+func int captura(real tt) {
+    string s = tag + "_t" + lrint(tt);
+    plot(T, fill = 1, value = 1, nbiso = 40, bb = [[-20*mm, -2*mm], [235*mm, 40*mm]],
+         ps = "../figuras/T_" + s + ".eps", cmm = "T [C]  t = " + tt + " s");
+    plot(T, fill = 1, value = 1, nbiso = 40, bb = [[140*mm, 0], [190*mm, 8*mm]],
+         ps = "../figuras/Tsoc_" + s + ".eps", cmm = "T [C] zona SoC  t = " + tt + " s");
+    plot(Tf, [u, v], fill = 1, value = 1, nbiso = 30, coef = 0.05,
+         bb = [[-100*mm, 0], [315*mm, 250*mm]],
+         ps = "../figuras/UT_" + s + ".eps", cmm = "T y velocidad  t = " + tt + " s");
+    // datos para figuras de la memoria (python)
+    { ofstream f("datos/T_" + s + ".txt");  f.precision(8); f << T[] << endl; }
+    { ofstream f("datos/U_" + s + ".txt");  f.precision(8); f << u[] << endl << v[] << endl; }
+    return 0;
+}
+exec("mkdir -p datos ../figuras");
+savemesh(Th, "datos/Th_" + tag + ".msh"); savemesh(Thf, "datos/Thf_" + tag + ".msh");
+
+// --------------------------- bucle temporal --------------------------
+real t = 0., proxSnap = 0.;
+int it = 0;
+bool enCarga = true;
+Pf hT = hTriangle;
+while (t < tfin - 1.e-9) {
+    // ---- paso de tiempo segun el numero de Courant (hmin solo en aire)
+    Pf rate = sqrt(u*u + v*v)/hT;
+    real dtn = dt;
+    while (dtn*rate[].max > cflObj) dtn /= 2.;
+    if (dtn*rate[].max < cflObj/4 && 2*dtn <= dtmax) dtn *= 2.;
+    if (dtn != dt) { dt = dtn; montar(); cout << "   * nuevo dt = " << dt << endl; }
+
+    // ---- final de la carga: paso a reposo
+    if (enCarga && t >= tcarga) { Ptot = fuentes(PSoCr, PPCBr, PBat); bQ = vQ(0, Vh); enCarga = false; }
+
+    uold = u; vold = v; Told[] = T[];
+
+    // ---- 1) Navier-Stokes + Boussinesq (Chorin)
+    Tf[] = ITf*Told[];
+    fu = convect([uold, vold], -dt, uold);
+    fv = convect([uold, vold], -dt, vold);
+    real[int] b(Vf.ndof), tmp(Vf.ndof);
+    // predictor u*:  (1/dt) M u* + nu K u* = (1/dt) M fu - (dx p, w)
+    tmp = fu[]; tmp /= dt;  b = Mf*tmp;  tmp = Bx*p[];  b -= tmp;  b .*= libU;
+    us[] = Amom^-1*b;
+    // predictor v*: incluye la flotacion g*beta*(T - Tinf)
+    Vf fy = fv/dt + grav*beta*(Tf - Tinf);
+    b = Mf*fy[];  tmp = By*p[];  b -= tmp;  b .*= libU;
+    vs[] = Amom^-1*b;
+    // correccion de presion
+    b = Bx*us[];  tmp = By*vs[];  b += tmp;  b /= -dt;  b .*= libP;
+    phi[] = Aphi^-1*b;
+    p[] += phi[];
+    // proyeccion (masa condensada): u = u* - dt grad(phi)
+    tmp = Bx*phi[]; tmp ./= mlump; u[] = us[]; u[] -= dt*tmp; u[] .*= libU;
+    tmp = By*phi[]; tmp ./= mlump; v[] = vs[]; v[] -= dt*tmp; v[] .*= libU;
+
+    // ---- 2) Energia en todo el dominio con la velocidad nueva
+    ug[] = IVh*u[]; ug[] .*= mFl[];
+    vg[] = IVh*v[]; vg[] .*= mFl[];
+    Tst = convect([ug, vg], -dt, Told);
+    // segundo miembro: (rho c/dt) M T* + Q - radiacion (explicita)
+    Vh qrad = emis*sigma*((Told+TK)^4 - (Tinf+TK)^4);
+    real[int] bT = Mrc*Tst[]; bT /= dt; bT += bQ;
+    real[int] br = Mb*qrad[]; bT -= br;
+    bT .*= libT; bT += valT;
+    T[] = AT^-1*bT;
+
+    t += dt; it++;
+
+    // ---- monitorizacion
+    if (it % 50 == 0 || t >= tfin - 1.e-9) {
+        Vh tmp;
+        real[int] aux = T[]; aux .*= mSoC[]; real TSmax = aux.max;
+        real TSmed = int2d(Th, rSoC)(T)/ASoC;
+        aux = T[]; aux .*= mAl[]; real TAmax = aux.max;
+        real TbMed = int1d(Th, lBase)(T)/(L*mm);
+        aux = T[]; aux .*= mBot[]; real TbMax = aux.max;
+        real TtMed = int1d(Th, lPort)(T*(y > (yb+H-0.01)*mm))/(L*mm);
+        aux = T[]; aux .*= mTop[]; real TtMax = aux.max;
+        Pf sp = sqrt(u*u + v*v);
+        real Umax = sp[].max, CFL = dt*rate[].max;
+        real Prad = Wext*int1d(Th, lPort)(emis*sigma*((T+TK)^4 - (Tinf+TK)^4));
+        real dEdt = int2d(Th)(rhoc*(T - Told))/dt;
+        real dEsol = int2d(Th)((region != rAire)*rhoc*(T - Told))/dt;
+        real Psup = Ptot - Prad - dEsol;           // calor cedido al aire exterior
+        tmp[] = T[] - Told[];
+        real dTdt = max(tmp[].max, -tmp[].min)/dt;
+        real Pc = Ptot - Prad - dEdt;               // al aire por conveccion
+        cout << "t=" << t << " (real~" << t*Fmasa << " s) dt=" << dt
+             << " TSoC=" << TSmax << "/" << TSmed << " Tbase=" << TbMed << "/" << TbMax
+             << " Ttop=" << TtMed << "/" << TtMax << " Umax=" << Umax << " CFL=" << CFL
+             << " Prad=" << Prad << " Pconv=" << Pc << " dT/dt=" << dTdt << endl;
+        serie << t << " " << t*Fmasa << " " << dt << " " << TSmax << " " << TSmed << " "
+              << TAmax << " " << TbMed << " " << TbMax << " " << TtMed << " " << TtMax << " "
+              << Umax << " " << CFL << " " << Ptot << " " << Prad << " " << Pc << " "
+              << dEdt << " " << dTdt << " " << Psup << endl;
+        serie.flush; cout.flush;
+    }
+    if (t >= proxSnap - 1.e-9) { captura(t); proxSnap += tsnap; }
+}
+captura(t);
+cout << "Fin de la simulacion: t = " << t << " s, " << it << " pasos" << endl;

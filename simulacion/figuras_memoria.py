@@ -1,0 +1,132 @@
+"""Figuras para la memoria a partir de los datos exportados por FreeFem.
+
+Uso:
+  python figuras_memoria.py serie TAG [TAG2 ...]        evolucion temporal
+  python figuras_memoria.py campo TAG TIEMPO [TMAX]     T + velocidad a un tiempo
+"""
+import sys
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.tri as mtri
+
+DAT = "datos"
+FIG = "../figuras"
+plt.rcParams.update({"font.size": 10, "figure.dpi": 150, "savefig.bbox": "tight"})
+
+
+def leer_msh(path):
+    tok = open(path).read().split()
+    nv, nt = int(tok[0]), int(tok[1])
+    a = np.array(tok[3:3 + 3 * nv], float).reshape(nv, 3)
+    t = np.array(tok[3 + 3 * nv:3 + 3 * nv + 4 * nt], int).reshape(nt, 4)
+    return a[:, 0], a[:, 1], t[:, :3] - 1, t[:, 3]
+
+
+def leer_arrays(path):
+    """Ficheros con uno o varios real[] de FreeFem (n seguido de valores)."""
+    tok = open(path).read().split()
+    out, i = [], 0
+    while i < len(tok):
+        n = int(tok[i]); out.append(np.array(tok[i + 1:i + 1 + n], float)); i += 1 + n
+    return out
+
+
+def serie(tags):
+    cols = ("t ts dt TSmax TSmed TAmax TbMed TbMax TtMed TtMax Umax CFL "
+            "Pin Prad Pconv dEdt dTdt Psup").split()
+    fig, ax = plt.subplots(2, 2, figsize=(11, 7))
+    for tag in tags:
+        d = np.loadtxt(f"serie_{tag}.txt")
+        D = {c: d[:, i] for i, c in enumerate(cols) if i < d.shape[1]}
+        tr = D["ts"] / 60  # minutos reales equivalentes
+        ax[0, 0].plot(tr, D["TSmax"], label=f"SoC max ({tag})")
+        ax[0, 0].plot(tr, D["TSmed"], "--", label=f"SoC media ({tag})")
+        ax[0, 1].plot(tr, D["TbMax"], label=f"base max ({tag})")
+        ax[0, 1].plot(tr, D["TtMax"], "--", label=f"teclado max ({tag})")
+        ax[1, 0].plot(tr, D["Prad"], label=f"radiacion ({tag})")
+        ax[1, 0].plot(tr, D["Pconv"], "--", label=f"conveccion ({tag})")
+        ax[1, 0].plot(tr, D["dEdt"], ":", label=f"almacenada ({tag})")
+        ax[1, 1].plot(tr, D["Umax"], label=f"|u| max ({tag})")
+    ax[0, 0].set_ylabel("T [°C]"); ax[0, 1].set_ylabel("T [°C]")
+    ax[1, 0].set_ylabel("Potencia [W]"); ax[1, 1].set_ylabel("|u| max [m/s]")
+    for a in ax.flat:
+        a.set_xlabel("tiempo real equivalente [min]"); a.grid(alpha=.3); a.legend(fontsize=7)
+    fig.savefig(f"{FIG}/serie_{'_'.join(tags)}.png")
+
+
+def campo(tag, tiempo, tmax=None):
+    x, y, tri, _ = leer_msh(f"{DAT}/Th_{tag}.msh")
+    xf, yf, trif, _ = leer_msh(f"{DAT}/Thf_{tag}.msh")
+    T = leer_arrays(f"{DAT}/T_{tag}_t{tiempo}.txt")[0]
+    u, v = leer_arrays(f"{DAT}/U_{tag}_t{tiempo}.txt")
+    mm = 1e3
+    Tg = mtri.Triangulation(x * mm, y * mm, tri)
+    Tfg = mtri.Triangulation(xf * mm, yf * mm, trif)
+    vmax = tmax or T.max()
+    # (a) dominio cercano: temperatura + lineas de corriente
+    fig, ax = plt.subplots(figsize=(10, 6))
+    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="max")
+    xi, yi = np.meshgrid(np.linspace(-100, 315, 300), np.linspace(0.5, 250, 200))
+    interp_u = mtri.LinearTriInterpolator(Tfg, u)(xi, yi)
+    interp_v = mtri.LinearTriInterpolator(Tfg, v)(xi, yi)
+    sp = np.hypot(interp_u, interp_v)
+    ax.streamplot(xi, yi, interp_u.filled(0), interp_v.filled(0), color="w",
+                  density=1.4, linewidth=0.5 + 2 * sp.filled(0) / max(sp.max(), 1e-12),
+                  arrowsize=0.6)
+    ax.set_xlim(-100, 315); ax.set_ylim(0, 250); ax.set_aspect("equal")
+    ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm]")
+    ax.set_title(f"Temperatura y lineas de corriente, t = {tiempo} s (umax = {np.hypot(u, v).max():.3f} m/s)")
+    fig.colorbar(cs, ax=ax, label="T [°C]", shrink=0.7)
+    fig.savefig(f"{FIG}/campo_{tag}_t{tiempo}.png"); plt.close(fig)
+    # (b) interior del portatil (escala vertical exagerada x5)
+    fig, ax = plt.subplots(figsize=(11, 3.2))
+    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="max")
+    ax.set_xlim(-5, 220); ax.set_ylim(0, 14); ax.set_aspect(5)
+    ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm] (escala x5)")
+    ax.set_title(f"Temperatura en el portatil, t = {tiempo} s")
+    fig.colorbar(cs, ax=ax, label="T [°C]")
+    fig.savefig(f"{FIG}/portatil_{tag}_t{tiempo}.png"); plt.close(fig)
+
+
+def malla(tag):
+    x, y, tri, reg = leer_msh(f"{DAT}/Th_{tag}.msh")
+    ids = [int(v) for v in open("regiones.txt").read().split()]
+    nombres = ["Aire exterior", "Chasis Al", "Aire interior", "Bateria", "Trackpad",
+               "Placa base", "SoC M2", "Pasta termica", "Escudo + grafito", "Zona del pad"]
+    colores = ["#dbeafe", "#9ca3af", "#f1f5f9", "#86efac", "#c4b5fd", "#15803d",
+               "#ef4444", "#facc15", "#f97316", "#38bdf8"]
+    mm = 1e3
+    g = mtri.Triangulation(x * mm, y * mm, tri)
+    cidx = np.zeros(len(tri), int)
+    for k, r in enumerate(ids):
+        cidx[reg == r] = k
+    cmap = matplotlib.colors.ListedColormap(colores)
+    vistas = [("portatil", (-5, 220), (0, 13.5), 8, (12, 3.2)),
+              ("soc", (120, 205), (0, 6.5), 4, (12, 3.5)),
+              ("pasta", (150, 160), (2.6, 4.6), 1, (8, 3.5))]
+    for nom, xl, yl, asp, fs in vistas:
+        fig, ax = plt.subplots(figsize=fs)
+        ax.tripcolor(g, facecolors=cidx, cmap=cmap, vmin=-.5, vmax=len(ids) - .5,
+                     edgecolors="k", linewidth=0.08 if nom == "portatil" else 0.25)
+        ax.set_xlim(*xl); ax.set_ylim(*yl); ax.set_aspect(asp)
+        ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm]" + (f" (escala x{asp})" if asp > 1 else ""))
+        if nom != "pasta":
+            h = [matplotlib.patches.Patch(color=c, label=n) for c, n in zip(colores, nombres)]
+            ax.legend(handles=h, fontsize=7, ncol=5, loc="upper center",
+                      bbox_to_anchor=(0.5, -0.28))
+        fig.savefig(f"{FIG}/malla_{nom}.png"); plt.close(fig)
+    fig, ax = plt.subplots(figsize=(9, 6))
+    ax.triplot(g, lw=0.15, color="k")
+    ax.set_aspect("equal"); ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm]")
+    fig.savefig(f"{FIG}/malla_completa.png"); plt.close(fig)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "malla":
+        malla(sys.argv[2])
+    elif sys.argv[1] == "serie":
+        serie(sys.argv[2:])
+    else:
+        campo(sys.argv[2], sys.argv[3], float(sys.argv[4]) if len(sys.argv) > 4 else None)

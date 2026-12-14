@@ -1,0 +1,173 @@
+// =====================================================================
+//  MALLA 2D - MacBook Air M2 (13.6", 2022) apoyado sobre una mesa
+//  Corte vertical de delante (x=0) a detras (x=215 mm) pasando por el SoC.
+//  Geometria estimada a partir de las especificaciones de Apple
+//  (304.1 x 215 x 11.3 mm) y del desmontaje de iFixit (2022):
+//  SoC orientado hacia la tapa inferior, pasta termica + escudo metalico
+//  fino con cinta de grafito, SIN disipador, y una camara de aire entre
+//  el escudo y la tapa inferior (zona donde se aplica el "pad mod").
+//
+//  Fichero comun incluido por malla_macbook.edp y macbook_ns_termico.edp
+// =====================================================================
+
+include "getARGV.idp"
+real hfac = getARGV("-hfac", 1.0);   // factor global de tamano de malla
+real mm = 1.e-3;                 // todas las cotas se dan en mm
+func int nsg(real L, real h) { return max(1, lrint(abs(L)/h)); } // n. segmentos
+
+// ------------------------- parametros geometricos --------------------
+// Caja de aire exterior
+real xL = -200, xR = 415, yT = 400;       // mesa en y = 0
+// Portatil
+real L  = 215;        // fondo (delante -> bisagra)
+real H  = 11.3;       // espesor
+real g  = getARGV("-gap", 1.0);  // holgura bajo el portatil (patas de goma) [mm]
+real tb = 0.8;        // espesor tapa inferior de aluminio
+real tt = 1.0;        // espesor tapa superior (teclado/reposamanos)
+real tf = 1.5;        // pared frontal
+real tr = 3.0;        // pared trasera (zona de bisagra)
+// Interior: alturas medidas desde la cara inferior del portatil
+real yb  = g;                     // cota absoluta de la cara inferior
+real yci = yb + tb;               // suelo interior de la cavidad
+real ycs = yb + H - tt;           // techo interior de la cavidad
+real xci = tf, xcd = L - tr;      // paredes interiores de la cavidad
+// Bateria (pegada al chasis superior, bajo el trackpad)
+real xb1 = 10,  xb2 = 115, yb1 = yb + 2.3, yb2 = yb + 7.8;
+// Trackpad (entre bateria y reposamanos)
+real xt1 = 20,  xt2 = 100;        // yt: de yb2 a ycs
+// Placa base (PCB)
+real xp1 = 120, xp2 = 205, yp1 = yb + 3.3, yp2 = yb + 4.3;
+// SoC M2 (encapsulado + die), cara hacia abajo
+real xs1 = 155, xs2 = 175, ys1 = yb + 2.3;   // ys2 = yp1
+// Pasta termica (0.1 mm)
+real yq1 = yb + 2.2;                          // yq2 = ys1
+// Escudo metalico + grafito (0.2 mm)
+real xe1 = 125, xe2 = 200, ye1 = yb + 2.0;   // ye2 = yq1
+// Zona del pad (aire en el diseno original; pad termico en el diseno A)
+real xd1 = 145, xd2 = 185;                    // de yci a ye1
+
+// ------------------------- tamanos de malla (mm) ---------------------
+real hfar  = 10*hfac;     // aire lejano
+real hnear = 0.6*hfac;    // superficie exterior del portatil
+real hgap  = 0.5*hfac;    // mesa bajo el portatil
+real hin   = 0.5*hfac;    // interior del portatil
+real hthin = 0.2*hfac;    // escudo
+real hpas  = 0.05*min(1.,hfac);  // pasta termica (>= 2 elementos en su espesor)
+real hsoc  = 0.15*hfac;   // SoC
+
+// ------------------------- etiquetas de contorno ---------------------
+int lMesa = 1, lLat = 2, lSup = 3, lPort = 4, lBase = 5, lInt = 10;
+// 1 mesa (pared, adiabatica) | 2 laterales abiertos | 3 techo abierto
+// 4 superficie superior+frontal+trasera del portatil | 5 cara inferior del portatil
+
+// ======================= CONTORNO EXTERIOR (aire) ====================
+real xm1 = -10, xm2 = L + 10;     // tramo fino de mesa bajo el portatil
+border wm1(t=xL, xm1)  { x=t*mm;  y=0;     label=lMesa; }
+border wm2(t=xm1, xm2) { x=t*mm;  y=0;     label=lMesa; }
+border wm3(t=xm2, xR)  { x=t*mm;  y=0;     label=lMesa; }
+border wa2(t=0, yT)    { x=xR*mm; y=t*mm;  label=lLat;  }
+border wa3(t=xR, xL)   { x=t*mm;  y=yT*mm; label=lSup;  }
+border wa4(t=yT, 0)    { x=xL*mm; y=t*mm;  label=lLat;  }
+
+// ======================= SUPERFICIE EXTERIOR PORTATIL ================
+border wp1(t=0, L)       { x=t*mm; y=yb*mm;     label=lBase; }
+border wp2(t=yb, yb+H)   { x=L*mm; y=t*mm;      label=lPort; }
+border wp3(t=L, 0)       { x=t*mm; y=(yb+H)*mm; label=lPort; }
+border wp4(t=yb+H, yb)   { x=0;    y=t*mm;      label=lPort; }
+
+// ======================= CAVIDAD INTERIOR (cara interna chasis) ======
+border wcb1(t=xci, xd1)  { x=t*mm; y=yci*mm; label=lInt; }
+border wcb2(t=xd1, xd2)  { x=t*mm; y=yci*mm; label=lInt; }   // base del pad
+border wcb3(t=xd2, xcd)  { x=t*mm; y=yci*mm; label=lInt; }
+border wcr(t=yci, ycs)  { x=xcd*mm; y=t*mm; label=lInt; }
+border wct1(t=xcd, xt2)  { x=t*mm; y=ycs*mm; label=lInt; }
+border wct2(t=xt2, xt1)  { x=t*mm; y=ycs*mm; label=lInt; }   // techo trackpad
+border wct3(t=xt1, xci)  { x=t*mm; y=ycs*mm; label=lInt; }
+border wcl(t=ycs, yci)  { x=xci*mm; y=t*mm; label=lInt; }
+
+// ======================= BATERIA =====================================
+border wbb(t=xb1, xb2)  { x=t*mm; y=yb1*mm; label=lInt; }
+border wbr(t=yb1, yb2)  { x=xb2*mm; y=t*mm; label=lInt; }
+border wbt1(t=xb2, xt2)  { x=t*mm; y=yb2*mm; label=lInt; }
+border wbt2(t=xt2, xt1)  { x=t*mm; y=yb2*mm; label=lInt; }   // base trackpad
+border wbt3(t=xt1, xb1)  { x=t*mm; y=yb2*mm; label=lInt; }
+border wbl(t=yb2, yb1)  { x=xb1*mm; y=t*mm; label=lInt; }
+
+// ======================= TRACKPAD ====================================
+border wtr(t=yb2, ycs)  { x=xt2*mm; y=t*mm; label=lInt; }
+border wtl(t=ycs, yb2)  { x=xt1*mm; y=t*mm; label=lInt; }
+
+// ======================= PLACA BASE ==================================
+border wpb1(t=xp1, xs1)  { x=t*mm; y=yp1*mm; label=lInt; }
+border wpb2(t=xs1, xs2)  { x=t*mm; y=yp1*mm; label=lInt; }   // techo SoC
+border wpb3(t=xs2, xp2)  { x=t*mm; y=yp1*mm; label=lInt; }
+border wpr(t=yp1, yp2)  { x=xp2*mm; y=t*mm; label=lInt; }
+border wpt(t=xp2, xp1)  { x=t*mm; y=yp2*mm; label=lInt; }
+border wpl(t=yp2, yp1)  { x=xp1*mm; y=t*mm; label=lInt; }
+
+// ======================= SoC =========================================
+border wsr(t=ys1, yp1)  { x=xs2*mm; y=t*mm; label=lInt; }
+border wsl(t=yp1, ys1)  { x=xs1*mm; y=t*mm; label=lInt; }
+border wsq(t=xs1, xs2)  { x=t*mm; y=ys1*mm; label=lInt; }   // SoC / pasta
+
+// ======================= PASTA TERMICA ===============================
+border wqr(t=yq1, ys1)  { x=xs2*mm; y=t*mm; label=lInt; }
+border wql(t=ys1, yq1)  { x=xs1*mm; y=t*mm; label=lInt; }
+
+// ======================= ESCUDO + GRAFITO ============================
+border web1(t=xe1, xd1)  { x=t*mm; y=ye1*mm; label=lInt; }
+border web2(t=xd1, xd2)  { x=t*mm; y=ye1*mm; label=lInt; }   // techo del pad
+border web3(t=xd2, xe2)  { x=t*mm; y=ye1*mm; label=lInt; }
+border wer(t=ye1, yq1)  { x=xe2*mm; y=t*mm; label=lInt; }
+border wet1(t=xe2, xs2)  { x=t*mm; y=yq1*mm; label=lInt; }
+border wet2(t=xs2, xs1)  { x=t*mm; y=yq1*mm; label=lInt; }   // pasta / escudo
+border wet3(t=xs1, xe1)  { x=t*mm; y=yq1*mm; label=lInt; }
+border wel(t=yq1, ye1)  { x=xe1*mm; y=t*mm; label=lInt; }
+
+// ======================= ZONA DEL PAD ================================
+border wdr(t=yci, ye1)  { x=xd2*mm; y=t*mm; label=lInt; }
+border wdl(t=ye1, yci)  { x=xd1*mm; y=t*mm; label=lInt; }
+
+// ======================= CONSTRUCCION DE LA MALLA ====================
+mesh Th = buildmesh(
+    wm1(nsg(xm1-xL, hfar)) + wm2(nsg(xm2-xm1, hgap)) + wm3(nsg(xR-xm2, hfar))
+  + wa2(nsg(yT, hfar)) + wa3(nsg(xR-xL, hfar)) + wa4(nsg(yT, hfar))
+  + wp1(nsg(L, hnear)) + wp2(nsg(H, hnear)) + wp3(nsg(L, hnear)) + wp4(nsg(H, hnear))
+  + wcb1(nsg(xd1-xci, hin)) + wcb2(nsg(xd2-xd1, hthin)) + wcb3(nsg(xcd-xd2, hin))
+  + wcr(nsg(ycs-yci, hin))
+  + wct1(nsg(xcd-xt2, hin)) + wct2(nsg(xt2-xt1, hin)) + wct3(nsg(xt1-xci, hin))
+  + wcl(nsg(ycs-yci, hin))
+  + wbb(nsg(xb2-xb1, hin)) + wbr(nsg(yb2-yb1, hin))
+  + wbt1(nsg(xb2-xt2, hin)) + wbt2(nsg(xt2-xt1, hin)) + wbt3(nsg(xt1-xb1, hin))
+  + wbl(nsg(yb2-yb1, hin))
+  + wtr(nsg(ycs-yb2, hin)) + wtl(nsg(ycs-yb2, hin))
+  + wpb1(nsg(xs1-xp1, hin)) + wpb2(nsg(xs2-xs1, hsoc)) + wpb3(nsg(xp2-xs2, hin))
+  + wpr(nsg(yp2-yp1, hin)) + wpt(nsg(xp2-xp1, hin)) + wpl(nsg(yp2-yp1, hin))
+  + wsr(nsg(yp1-ys1, hsoc)) + wsl(nsg(yp1-ys1, hsoc)) + wsq(nsg(xs2-xs1, hpas))
+  + wqr(nsg(ys1-yq1, hpas)) + wql(nsg(ys1-yq1, hpas))
+  + web1(nsg(xd1-xe1, hthin)) + web2(nsg(xd2-xd1, hthin)) + web3(nsg(xe2-xd2, hthin))
+  + wer(nsg(yq1-ye1, hthin))
+  + wet1(nsg(xe2-xs2, hthin)) + wet2(nsg(xs2-xs1, hpas)) + wet3(nsg(xs1-xe1, hthin))
+  + wel(nsg(yq1-ye1, hthin))
+  + wdr(nsg(ye1-yci, hthin)) + wdl(nsg(ye1-yci, hthin))
+);
+
+// ======================= IDENTIFICACION DE REGIONES ==================
+int rAire    = Th(-100*mm, 200*mm).region;            // aire exterior
+int rChasis  = Th(50*mm,   (yb+0.4)*mm).region;       // aluminio
+int rCavidad = Th(5*mm,    (yb+5)*mm).region;         // aire interior
+int rBat     = Th(60*mm,   (yb+5)*mm).region;         // bateria
+int rTrack   = Th(60*mm,   (yb+9)*mm).region;         // trackpad
+int rPCB     = Th(130*mm,  (yb+3.8)*mm).region;       // placa base
+int rSoC     = Th(165*mm,  (yb+2.8)*mm).region;       // SoC
+int rPasta   = Th(165*mm,  (yb+2.25)*mm).region;      // pasta termica
+int rEscudo  = Th(130*mm,  (yb+2.1)*mm).region;       // escudo + grafito
+int rPad     = Th(165*mm,  (yb+1.4)*mm).region;       // zona del pad
+
+string[int] nombre = ["Aire exterior","Chasis Al","Aire interior","Bateria",
+                      "Trackpad","Placa base","SoC M2","Pasta termica",
+                      "Escudo+grafito","Zona pad"];
+int[int] reg = [rAire,rChasis,rCavidad,rBat,rTrack,rPCB,rSoC,rPasta,rEscudo,rPad];
+
+// Malla solo del fluido exterior (para Navier-Stokes)
+mesh Thf = trunc(Th, region==rAire);

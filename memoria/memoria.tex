@@ -1,0 +1,402 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\sisetup{output-decimal-marker={,}, group-separator={.}}
+\graphicspath{{../figuras/}}
+\lstset{basicstyle=\ttfamily\footnotesize, breaklines=true, frame=single,
+        keywordstyle=\color{blue}, commentstyle=\color{gray}}
+
+\title{Disipación pasiva de calor en un MacBook Air M2:\\
+       convección natural conjugada con FreeFEM y propuesta de rediseño}
+\author{Nicolás Rey Alonso\\ Métodos Numéricos -- EDP con FreeFEM}
+\date{Diciembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Se estudia la evacuación de calor de un portátil MacBook Air M2 (2022), que
+carece de ventilador. Se resuelve en un corte bidimensional del equipo apoyado
+sobre una mesa el problema acoplado formado por las ecuaciones de
+Navier--Stokes incompresibles con la aproximación de Boussinesq en el aire
+exterior y la ecuación de la energía en todo el dominio (aire y sólidos), con
+radiación en la carcasa. El modelo se calibra con medidas propias de potencia
+y temperatura del SoC y se utiliza para evaluar diseños pasivos alternativos.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Introducción y motivación}
+%=====================================================================
+El MacBook Air con chip Apple M2 (modelo \texttt{Mac14,2}, 2022) es un
+portátil completamente pasivo: no tiene ventilador ni, a diferencia de su
+predecesor M1, un disipador metálico. Según el desmontaje de iFixit
+\cite{ifixit}, el calor del SoC atraviesa una capa de pasta térmica hasta un
+escudo metálico muy fino recubierto de cinta de grafito, y desde ahí debe
+cruzar una cámara de aire hasta la tapa inferior de aluminio, que finalmente
+lo cede al ambiente por convección natural y radiación. Bajo carga sostenida el
+chip reduce su frecuencia (\emph{thermal throttling}) para limitar su
+temperatura \cite{tomshw,9to5mod}.
+
+El objetivo del trabajo es doble:
+\begin{enumerate}
+  \item Modelizar con el método de elementos finitos (FreeFEM) la transmisión
+        de calor del equipo real, calculando el campo de velocidades del aire
+        que lo rodea (Navier--Stokes incompresible) y el campo de temperaturas
+        en el aire y en los componentes.
+  \item Proponer y evaluar diseños alternativos \textbf{sin ventilación
+        activa} que mejoren la evacuación del calor.
+\end{enumerate}
+
+%=====================================================================
+\section{Definición del problema}
+%=====================================================================
+\subsection{Datos experimentales del equipo}
+Las condiciones del problema se han tomado del propio equipo del autor
+(MacBook Air M2, 8 núcleos de CPU), sometido a una prueba de estrés de CPU y
+GPU de 11 minutos (18:35--18:46) sobre una mesa, conectado al cargador y
+cargando, con temperatura ambiente de \SI{26}{\celsius}:
+\begin{itemize}
+  \item Potencia del SoC medida con \texttt{sudo powermetrics} (muestreo de
+        \SI{1}{s}): $P_\text{CPU}=\SI{3.22}{W}$, $P_\text{GPU}=\SI{3.57}{W}$,
+        total $P_\text{SoC}=\SI{6.8}{W}$ de media en régimen de carga. Los
+        núcleos de rendimiento estaban limitados a \SI{1.45}{GHz} (de
+        \SI{3.5}{GHz} máximos), es decir, el equipo ya estaba en
+        \emph{throttling}.
+  \item Temperatura del SoC (sensor \emph{CPU} de la aplicación Stats):
+        \SI{76}{\celsius} a los 6 minutos de carga y \SI{78}{\celsius} a los
+        10 minutos; tras detener la carga, \SI{63}{\celsius} (1 min),
+        \SI{54}{\celsius} (2 min), \SI{46}{\celsius} (4 min) y
+        \SI{42}{\celsius} (7 min).
+\end{itemize}
+Como dato de contraste se usan las temperaturas superficiales publicadas en
+análisis del equipo: la tapa inferior alcanza 39,5--\SI{44}{\celsius} bajo
+carga \cite{tomshw,fcracer}.
+
+\subsection{Geometría}
+Se modeliza un corte vertical del portátil cerrado por su plano medio, de
+delante ($x=0$) hacia la bisagra ($x=\SI{215}{mm}$), que pasa por el SoC
+(figura~\ref{fig:regiones}). El portátil (\SI{215}{mm} de fondo y
+\SI{11.3}{mm} de espesor según Apple) descansa sobre una mesa con una holgura
+de \SI{1}{mm} (patas de goma) y está rodeado por una caja de aire de
+$615\times\SI{400}{mm}$. Su interior se ha reconstruido a partir de las
+fotografías del desmontaje de iFixit \cite{ifixit}:
+
+\begin{table}[H]
+\centering
+\caption{Regiones del modelo (cotas $y$ desde la cara inferior del portátil).}
+\label{tab:geom}
+\begin{tabular}{lcc}
+\toprule
+Región & $x$ [mm] & $y$ [mm] \\
+\midrule
+Chasis de aluminio (tapa inf.\ / sup.\ / paredes) & 0--215 & 0--0,8 / 10,3--11,3 \\
+Batería & 10--115 & 2,3--7,8 \\
+Trackpad & 20--100 & 7,8--10,3 \\
+Placa base (PCB) & 120--205 & 3,3--4,3 \\
+SoC M2 (encapsulado + \emph{die}, boca abajo) & 155--175 & 2,3--3,3 \\
+Pasta térmica & 155--175 & 2,2--2,3 \\
+Escudo metálico + cinta de grafito & 125--200 & 2,0--2,2 \\
+Zona escudo--tapa (aire, o \emph{pad} en el diseño A) & 145--185 & 0,8--2,0 \\
+Aire interior & \multicolumn{2}{c}{resto de la cavidad} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{malla_portatil.png}
+\includegraphics[width=\textwidth]{malla_soc.png}
+\caption{Regiones y malla del modelo: portátil completo (arriba, escala
+vertical $\times8$) y detalle del SoC, la pasta, el escudo y la zona
+escudo--tapa (abajo, escala vertical $\times4$).}
+\label{fig:regiones}
+\end{figure}
+
+\subsection{Propiedades de los materiales}
+\begin{table}[H]
+\centering
+\caption{Propiedades térmicas. En los materiales laminados (batería, PCB,
+escudo con grafito) la conductividad es anisótropa: $k_x$ en el plano y $k_y$
+a través del espesor.}
+\label{tab:mat}
+\begin{tabular}{lcccc}
+\toprule
+Material & $\rho$ [kg/m$^3$] & $c$ [J/(kg K)] & $k_x$ [W/(m K)] & $k_y$ [W/(m K)] \\
+\midrule
+Aire & 1,16 & 1007 & 0,026 & 0,026 \\
+Aluminio (serie 6000) & 2700 & 900 & 167 & 167 \\
+Batería Li-ion (pouch) & 2100 & 1000 & 25 & 1,0 \\
+Trackpad (vidrio + mecanismo) & 2200 & 800 & 1,0 & 1,0 \\
+PCB multicapa & 1850 & 1100 & 35 & 0,5 \\
+SoC (silicio equivalente) & 2330 & 700 & 130 & 130 \\
+Pasta térmica & 2500 & 1000 & 3 & 3 \\
+Escudo acero + grafito & 7000 & 500 & 160 & 15 \\
+\emph{Pad} térmico (diseño A) & 3000 & 1000 & 12,8 & 12,8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Aire: $\nu=\SI{1.6e-5}{m^2/s}$, $\beta=1/T_\infty=\SI{3.34e-3}{K^{-1}}$.
+Emisividad del aluminio anodizado: $\varepsilon=0{,}8$.
+
+\subsection{Fuentes de calor}
+\begin{itemize}
+  \item SoC: $P_\text{SoC}=\SI{6.8}{W}$ (medido).
+  \item Placa base (memoria, PMIC, SSD\ldots): $P_\text{PCB}=\SI{1.0}{W}$ (estimado).
+  \item Batería, por estar cargando: $P_\text{bat}=\SI{0.5}{W}$ (estimado).
+\end{itemize}
+\subsection{Modelo 2,5D: profundidad variable por región}\label{sec:25d}
+Un modelo bidimensional puro trabaja por unidad de profundidad y supone que
+todos los componentes ocupan todo el ancho del portátil
+(\SI{304}{mm}). Eso es razonable para la carcasa o la batería, pero no para el
+SoC, que solo mide unos \SI{20}{mm} en la dirección perpendicular al corte. En
+el equipo real el calor del chip atraviesa la pasta y el hueco de aire por una
+sección estrecha y luego se reparte por toda la carcasa.
+
+Para representarlo se asigna a cada región una profundidad $W$ (dirección
+$z$) y la ecuación de la energía se integra en esa profundidad, igual que la
+ecuación de una aleta de sección variable \cite{incropera}:
+\begin{equation}
+W\rho c\left(\frac{\partial T}{\partial t}+\mathbf{u}\cdot\nabla T\right)
+ = \nabla\cdot\left(W\,\mathbf{K}\nabla T\right) + W Q,
+\qquad W Q = \frac{P}{A_\text{2D}} .
+\label{eq:25d}
+\end{equation}
+Así se conserva el flujo total de calor $W\,q$ al pasar de una región estrecha
+a una ancha. La potencia total no depende de $W$.
+
+\begin{table}[H]
+\centering
+\caption{Profundidad (dirección $z$) asignada a cada región.}
+\label{tab:W}
+\begin{tabular}{lc|lc}
+\toprule
+Región & $W$ [mm] & Región & $W$ [mm] \\
+\midrule
+Aire exterior, chasis & 304 & Placa base & 100 \\
+Aire interior & 290 & Escudo + grafito & 80 \\
+Batería & 250 & Zona del \emph{pad} & 40 \\
+Trackpad & 130 & SoC y pasta & $W_\text{SoC}\approx 20$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+El ancho efectivo del SoC $W_\text{SoC}$ es el dato más incierto: el
+encapsulado incluye el \emph{die} y la memoria. Es el único parámetro que se
+ajusta con la medida (sección~\ref{sec:calib}).
+
+%=====================================================================
+\section{Modelo matemático}
+%=====================================================================
+\subsection{Aire exterior: Navier--Stokes con Boussinesq}
+El portátil calienta el aire que lo rodea, y la diferencia de densidad pone
+en movimiento al aire. Con la aproximación de Boussinesq (densidad constante
+salvo en el término gravitatorio) y la presión cinemática $p$ medida respecto
+de la hidrostática del ambiente:
+\begin{align}
+\frac{\partial \mathbf{u}}{\partial t} + (\mathbf{u}\cdot\nabla)\mathbf{u}
+ + \nabla p &= \nu\,\Delta\mathbf{u} + g\,\beta\,(T-T_\infty)\,\mathbf{e}_y,\\
+\nabla\cdot\mathbf{u} &= 0 .
+\end{align}
+A diferencia de los ejemplos de clase con flujo forzado, aquí el acoplamiento
+es bidireccional: la temperatura genera el movimiento y el movimiento
+transporta la temperatura. Con $L\approx\SI{0.2}{m}$ y
+$\Delta T\approx\SI{15}{K}$ el número de Rayleigh es
+$Ra=g\beta\Delta T L^3/(\nu\alpha)\approx 10^7<10^9$, de modo que el flujo es
+laminar.
+
+\subsection{Energía en todo el dominio (problema conjugado)}
+En todo el dominio se resuelve
+la ecuación~\eqref{eq:25d}, con $\mathbf{K}=\mathrm{diag}(k_x,k_y)$,
+con $\mathbf{u}=\mathbf{0}$ en los sólidos y en el aire interior (cavidades
+cerradas de pocos milímetros, en las que no se desarrolla convección).
+En las interfaces hay continuidad de temperatura y de flujo normal; no se
+impone ningún coeficiente de convección $h$: la transferencia sólido--aire
+resulta de resolver conjuntamente ambos medios.
+
+\subsection{Condiciones iniciales y de contorno}
+\begin{itemize}
+  \item $t=0$: aire en reposo y todo a $T_\infty=\SI{26}{\celsius}$; la carga
+        comienza en $t=0$.
+  \item Mesa ($y=0$): no deslizamiento y adiabática (madera).
+  \item Laterales de la caja: frontera abierta, $p=0$ y condición natural para
+        $\mathbf{u}$; $T=T_\infty$ (entra aire ambiente).
+  \item Techo de la caja: frontera abierta, $p=0$; flujo de calor conductivo
+        nulo (el penacho sale por convección).
+  \item Superficie del portátil: no deslizamiento; radiación al ambiente en la
+        cara superior, frontal y trasera:
+        $-\mathbf{K}\nabla T\cdot\mathbf{n}=\varepsilon\sigma(T^4-T_\infty^4)$
+        (temperaturas en kelvin). La cara inferior intercambia calor con la
+        mesa a través de la holgura de aire.
+\end{itemize}
+
+%=====================================================================
+\section{Método numérico}
+%=====================================================================
+\subsection{Mallado}
+El dominio se construye con instrucciones \texttt{border} (una por cada tramo
+de contorno, sin solapes) y \texttt{buildmesh}. Las interfaces entre regiones
+son bordes de la malla, de modo que las propiedades son exactamente
+constantes en cada triángulo. El tamaño de los elementos se controla por
+tramos: \SI{15}{mm} lejos del portátil, \SI{0.9}{mm} en su superficie,
+\SI{0.75}{mm} en el interior y \SI{0.05}{mm} en la pasta, de manera que esta
+tiene dos elementos en su espesor de \SI{0.1}{mm}
+(figura~\ref{fig:pasta}). Navier--Stokes se resuelve en la submalla del aire
+exterior, obtenida con \texttt{trunc}; la temperatura, en la malla completa.
+
+\begin{table}[H]
+\centering
+\caption{Malla utilizada (factor de tamaño \texttt{hfac}$=1{,}5$). Las áreas
+coinciden con las teóricas y su suma es el área total del dominio.}
+\label{tab:malla}
+\begin{tabular}{lrrr}
+\toprule
+Región & Nodos & Triángulos & Área [mm$^2$] \\
+\midrule
+Aire exterior & 10\,250 & 19\,562 & 243\,570 \\
+Chasis de aluminio & 1\,364 & 1\,557 & 429,75 \\
+Aire interior & 2\,828 & 4\,510 & 1\,052,25 \\
+Batería & 1\,163 & 2\,030 & 577,5 \\
+Trackpad & 435 & 648 & 200 \\
+Placa base & 445 & 597 & 85 \\
+SoC M2 & 2\,135 & 3\,772 & 20 \\
+Pasta térmica & 1\,248 & 1\,694 & 2 \\
+Escudo + grafito & 980 & 1\,122 & 15 \\
+Zona del \emph{pad} & 665 & 1\,054 & 48 \\
+\midrule
+Total & 18\,491 & 36\,546 & 246\,000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{malla_completa.png}
+\includegraphics[width=0.6\textwidth]{malla_pasta.png}
+\caption{Malla completa (arriba) y detalle de la pasta térmica entre el SoC
+(encima) y el escudo (debajo), con dos elementos en su espesor (abajo).}
+\label{fig:pasta}
+\end{figure}
+\subsection{Algoritmo en cada paso de tiempo}
+Siguiendo el esquema de los programas de clase:
+\begin{enumerate}
+  \item Paso de tiempo según el número de Courant ($CFL\le0{,}9$, con
+        $h_\text{min}$ evaluado solo en la malla del aire).
+  \item Navier--Stokes por proyección de Chorin: término convectivo por
+        características (\texttt{convect}), predictor viscoso implícito con la
+        flotación evaluada con la temperatura del paso anterior, corrección de
+        presión $\Delta\phi=\nabla\cdot\mathbf{u}^*/\Delta t$ y proyección
+        $\mathbf{u}=\mathbf{u}^*-\Delta t\nabla\phi$.
+  \item Energía en todo el dominio con la nueva velocidad: transporte por
+        características y difusión implícita; radiación explícita.
+\end{enumerate}
+
+\subsection{Implementación eficiente}
+Las matrices que no cambian (masa, gradientes discretos, Laplaciano de la
+presión) se ensamblan una sola vez. Los segundos miembros se forman como
+productos matriz--vector, y las matrices que dependen de $\Delta t$ solo se
+vuelven a factorizar (UMFPACK) cuando el criterio de Courant cambia el paso.
+La proyección usa masa condensada. Con ello cada paso cuesta unos
+\SI{0.07}{s} en la malla de la tabla~\ref{tab:malla}.
+
+\subsection{Aceleración de la convergencia al estacionario}
+\label{sec:fmasa}
+Las escalas de tiempo del problema son muy distintas. El aire responde en
+segundos ($L/u\sim\SI{2}{s}$), mientras que la masa de aluminio, batería y
+placa necesita decenas de minutos para calentarse. Con el paso de tiempo
+que impone el criterio de Courant ($\Delta t\approx\SI{0.01}{s}$) alcanzar el
+estacionario en tiempo real exigiría centenares de miles de pasos.
+
+Para los estudios paramétricos se divide la capacidad térmica $\rho c$ de los
+\emph{sólidos} por un factor $F$ (\texttt{-fmasa}). La capacidad del aire
+exterior no se modifica, de modo que el flujo sigue siendo físico. En el
+estacionario $\partial T/\partial t=0$ y $\rho c$ no interviene, por lo que la
+solución final es exactamente la misma. Solo cambia el transitorio de los
+sólidos, que se recorre $F$ veces más deprisa: un tiempo simulado $t$
+equivale aproximadamente a $F\,t$ de tiempo real. El caso de referencia
+también se ha calculado con $F=1$ para comparar el transitorio real con la
+medida.
+
+%=====================================================================
+\section{Calibración y validación}\label{sec:calib}
+%=====================================================================
+% TODO
+
+%=====================================================================
+\section{Resultados: diseño original}
+%=====================================================================
+% TODO: campos a distintos tiempos, convergencia al estacionario
+
+%=====================================================================
+\section{Diseños alternativos pasivos}
+%=====================================================================
+% TODO
+
+%=====================================================================
+\section{Conclusiones}
+%=====================================================================
+% TODO
+
+%=====================================================================
+\section{Uso de inteligencia artificial}
+%=====================================================================
+% BORRADOR: revisar y completar con lo que realmente se consultó
+Para este trabajo se ha utilizado el asistente Claude (Anthropic) como
+apoyo en:
+\begin{itemize}
+  \item Valorar la viabilidad del tema y las hipótesis del modelo: convección
+        natural con Boussinesq, radiación, laminaridad estimada con el
+        número de Rayleigh y modelo 2,5D de profundidad variable.
+  \item Buscar fuentes sobre el equipo (desmontaje de iFixit, \emph{pad mod},
+        temperaturas superficiales publicadas) y estimar la geometría interna
+        a partir de ellas.
+  \item Procesar las medidas propias de \texttt{powermetrics} (potencia media
+        del SoC durante la carga).
+  \item Programar el fichero \texttt{.edp}, partiendo de la estructura de los
+        ejemplos de clase (Chorin, características, criterio de Courant), y
+        los scripts de figuras en Python.
+  \item Redactar y dar formato a esta memoria en \LaTeX.
+\end{itemize}
+Todos los resultados numéricos proceden de la ejecución del programa
+FreeFEM entregado. Las decisiones de modelización y los datos se han revisado
+por el autor.
+
+\begin{thebibliography}{9}
+\bibitem{ifixit} iFixit, \emph{M2 MacBook Air Teardown: Apple Forgot the
+  Heatsink?}, 2022.
+  \url{https://www.ifixit.com/News/62674/m2-macbook-air-teardown-apple-forgot-the-heatsink}
+\bibitem{apple} Apple, \emph{MacBook Air (M2, 2022) -- Especificaciones técnicas}.
+  \url{https://support.apple.com/kb/SP869}
+\bibitem{9to5mod} 9to5Mac, \emph{M2 MacBook Air thermal pad mod how-to}, 2022.
+  \url{https://9to5mac.com/2022/08/11/m2-air-thermal-pad-mod/}
+\bibitem{tomshw} Tom's Hardware, \emph{MacBook Air (M2) Review}, 2022.
+  \url{https://www.tomshardware.com/reviews/apple-macbook-air-m2-2022}
+\bibitem{fcracer} fcracer.com, \emph{MacBook Air M2 (2022) review for travel
+  photography}.
+  \url{https://fcracer.com/macbook-air-m2-2022-review-for-travel-photography/}
+\bibitem{tomsmod} Tom's Hardware, \emph{\$15 DIY Mod Reduces M2 MacBook Air's
+  Overheating Issues}, 2022.
+  \url{https://www.tomshardware.com/news/dollar15-diy-mod-reduces-m2-macbook-airs-overheating-issues}
+\bibitem{hecht} F.~Hecht, \emph{New development in FreeFem++}, J. Numer. Math.
+  20 (2012) 251--265.
+\bibitem{chorin} A.~J.~Chorin, \emph{Numerical solution of the Navier--Stokes
+  equations}, Math. Comp. 22 (1968) 745--762.
+\bibitem{incropera} F.~P.~Incropera, D.~P.~DeWitt, T.~L.~Bergman,
+  A.~S.~Lavine, \emph{Fundamentals of Heat and Mass Transfer}, 7.ª ed.,
+  Wiley, 2011.
+\end{thebibliography}
+
+\end{document}

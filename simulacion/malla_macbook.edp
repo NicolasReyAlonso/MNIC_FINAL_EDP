@@ -1,0 +1,49 @@
+// =====================================================================
+//  MALLA 2D - MacBook Air M2: comprobaciones y figuras del mallado
+//  Uso:  FreeFem++ malla_macbook.edp       (con ventanas)
+//        FreeFem++ -nw malla_macbook.edp   (sin ventanas, solo ficheros)
+// =====================================================================
+include "geometria_macbook.idp"
+
+
+// ======================= COMPROBACIONES ==============================
+fespace Ph(Th, P0);
+Ph reg0 = region;
+cout << "==================================================" << endl;
+cout << " Malla global: " << Th.nv << " vertices, " << Th.nt << " triangulos" << endl;
+cout << " Malla fluido: " << Thf.nv << " vertices, " << Thf.nt << " triangulos" << endl;
+real Asum = 0; for (int i = 0; i < reg.n; i++) Asum += int2d(Th, reg[i])(1.);
+cout << " Suma areas regiones / area total = " << Asum/int2d(Th)(1.) << " (debe ser 1)" << endl;
+cout << "--------------------------------------------------" << endl;
+for (int i = 0; i < reg.n; i++) {
+    mesh Ti = trunc(Th, region==reg[i]);
+    real A = int2d(Th, reg[i])(1.) / (mm*mm);          // mm^2
+    cout << " " << nombre[i] << " (region " << reg[i] << "): "
+         << Ti.nv << " vert, " << Ti.nt << " triang, area = " << A << " mm^2" << endl;
+}
+cout << "--------------------------------------------------" << endl;
+// Comprobacion de dimensiones (areas teoricas en mm^2)
+cout << " Area SoC   teorica = " << (xs2-xs1)*(yp1-ys1) << " mm^2" << endl;
+cout << " Area pasta teorica = " << (xs2-xs1)*(ys1-yq1) << " mm^2" << endl;
+cout << " Area pasta / elementos a traves del espesor: "
+     << nsg(ys1-yq1, hpas) << endl;
+real hminf = 1e10; { fespace Qf(Thf,P0); Qf hh = hTriangle; hminf = hh[].min; }
+cout << " hmin en el aire exterior = " << hminf/mm << " mm" << endl;
+cout << "==================================================" << endl;
+
+// ======================= GUARDADO Y GRAFICOS =========================
+savemesh(Th,  "malla_macbook.msh");
+ofstream fr("regiones.txt");
+for (int i = 0; i < reg.n; i++) fr << reg[i] << " ";
+fr << endl;
+
+plot(Th, wait=1, cmm="Malla completa");
+plot(Th, ps="../figuras/malla_completa.eps");
+plot(reg0, fill=1, ps="../figuras/regiones_completa.eps", cmm="Regiones");
+// Zoom: portatil completo
+plot(Th, bb=[[-5*mm, -2*mm],[220*mm, 15*mm]], ps="../figuras/malla_portatil.eps");
+plot(reg0, fill=1, bb=[[-5*mm,-2*mm],[220*mm,15*mm]], ps="../figuras/regiones_portatil.eps");
+// Zoom: SoC, pasta, escudo y zona del pad
+plot(Th, bb=[[140*mm, 0],[190*mm, 7*mm]], ps="../figuras/malla_soc.eps");
+plot(reg0, fill=1, bb=[[140*mm,0],[190*mm,7*mm]], ps="../figuras/regiones_soc.eps");
+plot(Th, bb=[[150*mm, (yb+1.5)*mm],[160*mm,(yb+3.5)*mm]], ps="../figuras/malla_pasta.eps");

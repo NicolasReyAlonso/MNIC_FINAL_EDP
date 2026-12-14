@@ -1,2 +1,11 @@
 ejemplosytemario/*
 .DS_Store
+.venv/
+simulacion/datos/
+simulacion/logs/
+memoria/*.aux
+memoria/*.log
+memoria/*.out
+memoria/*.toc
+memoria/*.fls
+memoria/*.fdb_latexmk
