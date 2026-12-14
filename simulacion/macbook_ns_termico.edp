@@ -113,14 +113,20 @@ matrix ITf = interpolate(Vf, Vh);              // temperatura -> malla fluido
 Vh mFl = 0;                                     // 1 en nodos del aire exterior
 for (int k = 0; k < Th.nt; k++)
     if (Th[k].region == rAire) for (int j = 0; j < 3; j++) mFl[][Th[k][j]] = 1;
+Vh mSol = 0;                                    // 1 en nodos de los solidos
+for (int k = 0; k < Th.nt; k++)
+    if (Th[k].region != rAire) for (int j = 0; j < 3; j++) mSol[][Th[k][j]] = 1;
 
 real dt = dtmax;
 
 // --------------------------- formas variacionales --------------------
-// Momento (misma matriz para u y v): Dirichlet nulo en mesa y portatil,
-// condicion natural (do-nothing) en laterales y techo abiertos.
-varf vMom(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
-                + on(lMesa, lPort, lBase, a = 0);
+// Momento: no deslizamiento en mesa y portatil. En las fronteras abiertas
+// (p = 0) se anula la componente TANGENCIAL y la normal es libre (condicion
+// natural): laterales -> v = 0, u libre; techo -> u = 0, v libre.
+varf vMomU(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
+                 + on(lMesa, lPort, lBase, lSup, a = 0);
+varf vMomV(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
+                 + on(lMesa, lPort, lBase, lLat, a = 0);
 // Correccion de presion: Lap(phi) = div(U*)/dt, phi = 0 en fronteras abiertas
 varf vPhi(a, w) = int2d(Thf)(dx(a)*dx(w) + dy(a)*dy(w)) + on(lLat, lSup, a = 0);
 // Matrices auxiliares para construir los segundos miembros como productos
@@ -129,11 +135,13 @@ varf vM(a, w)   = int2d(Thf)(a*w);                       // masa
 varf vBx(a, w)  = int2d(Thf)(dx(a)*w);                   // (dx a, w)
 varf vBy(a, w)  = int2d(Thf)(dy(a)*w);                   // (dy a, w)
 varf vML(a, w)  = int2d(Thf, qft = qf1pTlump)(a*w);      // masa condensada
-varf vBCu(a, w) = on(lMesa, lPort, lBase, a = 1);        // nodos Dirichlet u
+varf vBCu(a, w) = on(lMesa, lPort, lBase, lSup, a = 1);  // nodos Dirichlet u
+varf vBCv(a, w) = on(lMesa, lPort, lBase, lLat, a = 1);  // nodos Dirichlet v
 varf vBCp(a, w) = on(lLat, lSup, a = 1);                 // nodos Dirichlet phi
 matrix Mf = vM(Vf, Vf), Bx = vBx(Vf, Vf), By = vBy(Vf, Vf);
 real[int] mlump = vML(0, Vf);  { matrix ML = vML(Vf, Vf); mlump = ML.diag; }
 real[int] libU = vBCu(0, Vf, tgv = 1); libU = -libU; libU += 1.;  // 0 en Dirichlet
+real[int] libV = vBCv(0, Vf, tgv = 1); libV = -libV; libV += 1.;
 real[int] libP = vBCp(0, Vf, tgv = 1); libP = -libP; libP += 1.;
 
 // Energia: caracteristicas + difusion implicita; T = Tinf en laterales
@@ -151,10 +159,11 @@ real[int] bQ = vQ(0, Vh);
 real[int] libT = vBCT(0, Vh, tgv = 1); libT = -libT; libT += 1.;
 real[int] valT = vBCTv(0, Vh);                           // tgv*Tinf
 
-matrix Amom, AT;
+matrix AmU, AmV, AT;
 matrix Aphi = vPhi(Vf, Vf, solver = UMFPACK);
 func int montar() {
-    Amom = vMom(Vf, Vf, solver = UMFPACK);
+    AmU = vMomU(Vf, Vf, solver = UMFPACK);
+    AmV = vMomV(Vf, Vf, solver = UMFPACK);
     AT   = vT(Vh, Vh, solver = UMFPACK);
     return 0;
 }
@@ -217,18 +226,18 @@ while (t < tfin - 1.e-9) {
     real[int] b(Vf.ndof), tmp(Vf.ndof);
     // predictor u*:  (1/dt) M u* + nu K u* = (1/dt) M fu - (dx p, w)
     tmp = fu[]; tmp /= dt;  b = Mf*tmp;  tmp = Bx*p[];  b -= tmp;  b .*= libU;
-    us[] = Amom^-1*b;
+    us[] = AmU^-1*b;
     // predictor v*: incluye la flotacion g*beta*(T - Tinf)
     Vf fy = fv/dt + grav*beta*(Tf - Tinf);
-    b = Mf*fy[];  tmp = By*p[];  b -= tmp;  b .*= libU;
-    vs[] = Amom^-1*b;
+    b = Mf*fy[];  tmp = By*p[];  b -= tmp;  b .*= libV;
+    vs[] = AmV^-1*b;
     // correccion de presion
     b = Bx*us[];  tmp = By*vs[];  b += tmp;  b /= -dt;  b .*= libP;
     phi[] = Aphi^-1*b;
     p[] += phi[];
     // proyeccion (masa condensada): u = u* - dt grad(phi)
     tmp = Bx*phi[]; tmp ./= mlump; u[] = us[]; u[] -= dt*tmp; u[] .*= libU;
-    tmp = By*phi[]; tmp ./= mlump; v[] = vs[]; v[] -= dt*tmp; v[] .*= libU;
+    tmp = By*phi[]; tmp ./= mlump; v[] = vs[]; v[] -= dt*tmp; v[] .*= libV;
 
     // ---- 2) Energia en todo el dominio con la velocidad nueva
     ug[] = IVh*u[]; ug[] .*= mFl[];
@@ -255,16 +264,19 @@ while (t < tfin - 1.e-9) {
         aux = T[]; aux .*= mTop[]; real TtMax = aux.max;
         Pf sp = sqrt(u*u + v*v);
         real Umax = sp[].max, CFL = dt*rate[].max;
+        int kmax = sp[].imax;                       // triangulo con |u| maxima
+        real xUm = 0, yUm = 0;
+        for (int j = 0; j < 3; j++) { xUm += Thf[kmax][j].x/3; yUm += Thf[kmax][j].y/3; }
         real Prad = Wext*int1d(Th, lPort)(emis*sigma*((T+TK)^4 - (Tinf+TK)^4));
         real dEdt = int2d(Th)(rhoc*(T - Told))/dt;
         real dEsol = int2d(Th)((region != rAire)*rhoc*(T - Told))/dt;
         real Psup = Ptot - Prad - dEsol;           // calor cedido al aire exterior
-        tmp[] = T[] - Told[];
+        tmp[] = T[] - Told[]; tmp[] .*= mSol[];      // solo solidos
         real dTdt = max(tmp[].max, -tmp[].min)/dt;
         real Pc = Ptot - Prad - dEdt;               // al aire por conveccion
         cout << "t=" << t << " (real~" << t*Fmasa << " s) dt=" << dt
              << " TSoC=" << TSmax << "/" << TSmed << " Tbase=" << TbMed << "/" << TbMax
-             << " Ttop=" << TtMed << "/" << TtMax << " Umax=" << Umax << " CFL=" << CFL
+             << " Ttop=" << TtMed << "/" << TtMax << " Umax=" << Umax << " en(" << xUm/mm << "," << yUm/mm << ")mm CFL=" << CFL
              << " Prad=" << Prad << " Pconv=" << Pc << " dT/dt=" << dTdt << endl;
         serie << t << " " << t*Fmasa << " " << dt << " " << TSmax << " " << TSmed << " "
               << TAmax << " " << TbMed << " " << TbMax << " " << TtMed << " " << TtMax << " "
