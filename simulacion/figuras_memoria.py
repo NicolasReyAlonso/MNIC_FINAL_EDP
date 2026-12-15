@@ -33,27 +33,43 @@ def leer_arrays(path):
     return out
 
 
+NOMBRES = {"d0": "Original", "A": "A: pad", "B": "B: pad + cobre",
+           "C": "C: B + patas 5 mm", "D": "D: B + soporte 20 mm",
+           "real": "Original (tiempo real)", "d0fina": "Original (malla fina)"}
+
+
+def suaviza(y, n=15):
+    if len(y) <= n:
+        return y
+    yp = np.pad(y, (n // 2, n - 1 - n // 2), mode="edge")
+    return np.convolve(yp, np.ones(n) / n, mode="valid")
+
+
 def serie(tags):
     cols = ("t ts dt TSmax TSmed TAmax TbMed TbMax TtMed TtMax Umax CFL "
             "Pin Prad Pconv dEdt dTdt Psup").split()
-    fig, ax = plt.subplots(2, 2, figsize=(11, 7))
-    for tag in tags:
+    fig, ax = plt.subplots(2, 2, figsize=(11, 7.5))
+    for i, tag in enumerate(tags):
+        c = f"C{i}"
         d = np.loadtxt(f"serie_{tag}.txt")
-        D = {c: d[:, i] for i, c in enumerate(cols) if i < d.shape[1]}
-        tr = D["ts"] / 60  # minutos reales equivalentes
-        ax[0, 0].plot(tr, D["TSmax"], label=f"SoC max ({tag})")
-        ax[0, 0].plot(tr, D["TSmed"], "--", label=f"SoC media ({tag})")
-        ax[0, 1].plot(tr, D["TbMax"], label=f"base max ({tag})")
-        ax[0, 1].plot(tr, D["TtMax"], "--", label=f"teclado max ({tag})")
-        ax[1, 0].plot(tr, D["Prad"], label=f"radiacion ({tag})")
-        ax[1, 0].plot(tr, D["Pconv"], "--", label=f"conveccion ({tag})")
-        ax[1, 0].plot(tr, D["dEdt"], ":", label=f"almacenada ({tag})")
-        ax[1, 1].plot(tr, D["Umax"], label=f"|u| max ({tag})")
-    ax[0, 0].set_ylabel("T [°C]"); ax[0, 1].set_ylabel("T [°C]")
-    ax[1, 0].set_ylabel("Potencia [W]"); ax[1, 1].set_ylabel("|u| max [m/s]")
+        D = {k: d[:, j] for j, k in enumerate(cols) if j < d.shape[1]}
+        tr = D["ts"] / 60
+        nom = NOMBRES.get(tag, tag)
+        ax[0, 0].plot(tr, D["TSmax"], c, label=nom)
+        ax[0, 1].plot(tr, D["TbMax"], c, label=f"{nom}: base")
+        ax[0, 1].plot(tr, D["TtMax"], c, ls="--", label=f"{nom}: teclado")
+        ax[1, 0].plot(tr, D["Prad"], c, label=f"{nom}: radiacion")
+        if "Psup" in D:
+            ax[1, 0].plot(tr, suaviza(D["Psup"]), c, ls="--", label=f"{nom}: conveccion")
+        ax[1, 1].plot(tr, D["Umax"], c, lw=0.8, label=nom)
+    ax[0, 0].set_ylabel("T maxima del SoC [°C]")
+    ax[0, 1].set_ylabel("T maxima de la carcasa [°C]")
+    ax[1, 0].set_ylabel("Calor evacuado [W]")
+    ax[1, 1].set_ylabel("|u| maxima del aire [m/s]")
     for a in ax.flat:
         a.set_xlabel("tiempo real equivalente [min]"); a.grid(alpha=.3); a.legend(fontsize=7)
-    fig.savefig(f"{FIG}/serie_{'_'.join(tags)}.png")
+    fig.tight_layout()
+    fig.savefig(f"{FIG}/serie_{'_'.join(tags)}.png"); plt.close(fig)
 
 
 def campo(tag, tiempo, tmax=None):
@@ -67,7 +83,7 @@ def campo(tag, tiempo, tmax=None):
     vmax = tmax or T.max()
     # (a) dominio cercano: temperatura + lineas de corriente
     fig, ax = plt.subplots(figsize=(10, 6))
-    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="max")
+    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="both")
     xi, yi = np.meshgrid(np.linspace(-100, 315, 300), np.linspace(0.5, 250, 200))
     interp_u = mtri.LinearTriInterpolator(Tfg, u)(xi, yi)
     interp_v = mtri.LinearTriInterpolator(Tfg, v)(xi, yi)
@@ -82,12 +98,21 @@ def campo(tag, tiempo, tmax=None):
     fig.savefig(f"{FIG}/campo_{tag}_t{tiempo}.png"); plt.close(fig)
     # (b) interior del portatil (escala vertical exagerada x5)
     fig, ax = plt.subplots(figsize=(11, 3.2))
-    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="max")
+    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="both")
     ax.set_xlim(-5, 220); ax.set_ylim(0, 14); ax.set_aspect(5)
     ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm] (escala x5)")
     ax.set_title(f"Temperatura en el portatil, t = {tiempo} s")
     fig.colorbar(cs, ax=ax, label="T [°C]")
     fig.savefig(f"{FIG}/portatil_{tag}_t{tiempo}.png"); plt.close(fig)
+    # (c) detalle de la zona del SoC (escala vertical x4)
+    fig, ax = plt.subplots(figsize=(11, 3.4))
+    cs = ax.tricontourf(Tg, T, levels=np.linspace(26, vmax, 41), cmap="inferno", extend="both")
+    ax.triplot(Tg, lw=0.05, color="w", alpha=0.3)
+    ax.set_xlim(115, 210); ax.set_ylim(0, 7); ax.set_aspect(4)
+    ax.set_xlabel("x [mm]"); ax.set_ylabel("y [mm] (escala x4)")
+    ax.set_title(f"Detalle SoC - pasta - escudo - tapa inferior, t = {tiempo} s")
+    fig.colorbar(cs, ax=ax, label="T [°C]")
+    fig.savefig(f"{FIG}/soc_{tag}_t{tiempo}.png"); plt.close(fig)
 
 
 def malla(tag):

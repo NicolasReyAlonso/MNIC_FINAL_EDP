@@ -194,9 +194,13 @@ Trackpad & 130 & SoC y pasta & $W_\text{SoC}\approx 20$ \\
 \bottomrule
 \end{tabular}
 \end{table}
-El ancho efectivo del SoC $W_\text{SoC}$ es el dato más incierto: el
-encapsulado incluye el \emph{die} y la memoria. Es el único parámetro que se
-ajusta con la medida (sección~\ref{sec:calib}).
+El ancho efectivo del SoC $W_\text{SoC}$ es el dato más incierto, porque el
+encapsulado incluye el \emph{die} y la memoria. Se ha comprobado que el
+resultado apenas depende de él: con $W_\text{SoC}=15$, 20 y \SI{30}{mm} la
+temperatura del SoC cambia menos de \SI{1}{\celsius}, porque la resistencia
+dominante está aguas abajo (sección~\ref{sec:orig}). Por tanto el modelo
+\textbf{no se ajusta con ningún parámetro libre}: todos los datos proceden de
+las fuentes citadas o de estimaciones físicas.
 
 %=====================================================================
 \section{Modelo matemático}
@@ -232,10 +236,12 @@ resulta de resolver conjuntamente ambos medios.
   \item $t=0$: aire en reposo y todo a $T_\infty=\SI{26}{\celsius}$; la carga
         comienza en $t=0$.
   \item Mesa ($y=0$): no deslizamiento y adiabática (madera).
-  \item Laterales de la caja: frontera abierta, $p=0$ y condición natural para
-        $\mathbf{u}$; $T=T_\infty$ (entra aire ambiente).
-  \item Techo de la caja: frontera abierta, $p=0$; flujo de calor conductivo
-        nulo (el penacho sale por convección).
+  \item Laterales de la caja: frontera abierta con $p=0$, componente
+        tangencial nula ($v=0$) y condición natural para la normal ($u$);
+        $T=T_\infty$ (entra aire ambiente).
+  \item Techo de la caja: frontera abierta con $p=0$, $u=0$ y condición natural
+        para $v$; flujo de calor conductivo nulo (el penacho sale por
+        convección).
   \item Superficie del portátil: no deslizamiento; radiación al ambiente en la
         cara superior, frontal y trasera:
         $-\mathbf{K}\nabla T\cdot\mathbf{n}=\varepsilon\sigma(T^4-T_\infty^4)$
@@ -331,24 +337,255 @@ también se ha calculado con $F=1$ para comparar el transitorio real con la
 medida.
 
 %=====================================================================
-\section{Calibración y validación}\label{sec:calib}
+\section{Validación con medidas}\label{sec:calib}
 %=====================================================================
-% TODO
+Con todos los datos fijados de antemano, sin ajustar ningún parámetro, el
+diseño original da en el estacionario los valores de la
+tabla~\ref{tab:valid}.
+
+\begin{table}[H]
+\centering
+\caption{Comparación del modelo (diseño original, estacionario) con las
+medidas.}
+\label{tab:valid}
+\begin{tabular}{lcc}
+\toprule
+Magnitud & Modelo & Medida / referencia \\
+\midrule
+T del SoC & \SI{71.4}{\celsius} (máx.), \SI{70.8}{\celsius} (media) & \SI{78}{\celsius} (sensor CPU, Stats) \\
+T máx.\ de la tapa inferior & \SI{44.6}{\celsius} & 39,5--\SI{44}{\celsius} \cite{tomshw,fcracer} \\
+T máx.\ del teclado & \SI{42.7}{\celsius} & \SI{43.4}{\celsius} \cite{fcracer} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Las temperaturas de la carcasa coinciden con las publicadas. El SoC queda
+\SI{6.6}{\celsius} por debajo de la medida: el aumento sobre el ambiente es de
+\SI{45}{K} en el modelo y de \SI{52}{K} en la medida, un 13\,\% menos. Hay
+tres razones para esperar que el modelo quede algo por debajo:
+\begin{itemize}
+  \item El sensor \emph{CPU} de Stats mide la zona de los núcleos de CPU, no la
+        media del chip. Durante los cálculos de este trabajo (carga solo de
+        CPU, 4 núcleos de rendimiento al máximo) el mismo sensor marcó
+        99--\SI{101}{\celsius}, con una potencia similar o menor que en la
+        prueba de estrés. Esto demuestra que la lectura depende mucho de dónde
+        se genera el calor dentro del chip, mientras que el modelo reparte la
+        potencia uniformemente en el encapsulado.
+  \item El modelo 2D trata el SoC como una franja de \SI{20}{mm} de ancho en la
+        que el calor pasa directamente a regiones más anchas. En 3D el calor
+        tiene que abrirse en las dos direcciones del plano, lo que añade una
+        resistencia de constricción que el modelo no recoge.
+  \item La potencia de la placa y la batería es una estimación, y la prueba
+        real empezó con el equipo ya templado, no a \SI{26}{\celsius}.
+\end{itemize}
 
 %=====================================================================
-\section{Resultados: diseño original}
+\section{Resultados: diseño original}\label{sec:orig}
+Todos los casos se calculan con la malla de la tabla~\ref{tab:malla}, con
+$F=40$ y $t_\text{final}=\SI{160}{s}$ simulados ($\approx$ 107 minutos
+reales equivalentes), partiendo del equipo frío y en reposo.
+
+\subsection{Evolución temporal y convergencia al estacionario}
+La figura~\ref{fig:serie} muestra la evolución de las temperaturas, del calor
+evacuado y de la velocidad máxima del aire. El SoC se calienta muy deprisa al
+principio, porque su capacidad térmica es pequeña, y después sigue el
+calentamiento lento de la carcasa y la batería. En los últimos \SI{20}{s}
+simulados la temperatura del SoC cambia \SI{0.02}{\celsius} (de 71,372 a
+\SI{71.389}{\celsius}), y la de la base y el teclado menos de
+\SI{0.03}{\celsius}. La suma del calor radiado y el cedido al aire coincide con
+la potencia generada (\SI{8.3}{W}), lo que confirma que se ha alcanzado el
+régimen estacionario.
+
+El aire no llega a un estado estrictamente estacionario. El penacho laminar
+que sube del portátil oscila lateralmente con un periodo de pocos segundos, y
+la velocidad máxima fluctúa entre 0,14 y \SI{0.18}{m/s}. Estas oscilaciones
+no se notan en los sólidos, cuya inercia térmica las filtra.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{serie_d0_A_B_D.png}
+\caption{Evolución temporal de los cuatro diseños: temperatura máxima del
+SoC, temperatura máxima de la carcasa (base y teclado), calor evacuado por
+radiación y por convección, y velocidad máxima del aire. Tiempo real
+equivalente $=F\,t$ con $F=40$.}
+\label{fig:serie}
+\end{figure}
+
+\subsection{Campos de velocidad y temperatura}
+Las figuras~\ref{fig:campos} y~\ref{fig:portatil} muestran los campos en tres
+instantes. El aire caliente sube en un penacho único, y el aire ambiente
+entra por los laterales a ras de la mesa para alimentarlo. A ambos lados del
+penacho se forman remolinos que se desplazan con sus oscilaciones. Dentro del
+portátil la zona caliente es la placa base. La batería y el trackpad, en la
+mitad delantera, quedan a la temperatura de la carcasa, y la cara superior
+queda unos grados más fría que la inferior, porque el calor del SoC sale hacia
+abajo.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{campo_d0_t40.png}
+\includegraphics[width=0.75\textwidth]{campo_d0_t80.png}
+\includegraphics[width=0.75\textwidth]{campo_d0_t160.png}
+\caption{Diseño original: temperatura y líneas de corriente del aire en
+$t=40$, 80 y \SI{160}{s} simulados (unos 27, 53 y 107 minutos reales
+equivalentes).}
+\label{fig:campos}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{portatil_d0_t40.png}
+\includegraphics[width=\textwidth]{portatil_d0_t160.png}
+\includegraphics[width=\textwidth]{soc_d0_t160.png}
+\caption{Diseño original: temperatura dentro del portátil en $t=40$ y
+\SI{160}{s}, y detalle de la zona del SoC en el estacionario. Se ve el gran
+salto de temperatura en la cámara de aire entre el escudo y la tapa
+inferior.}
+\label{fig:portatil}
+\end{figure}
+
+\subsection{¿Dónde está la resistencia térmica?}
+La tabla~\ref{tab:perfil} da la temperatura estacionaria a lo largo de la
+vertical que pasa por el centro del SoC. De los \SI{45.4}{K} que separan el
+SoC del ambiente, \textbf{\SI{26.6}{K} (59\,\%) se pierden en la cámara de
+aire de \SI{1.2}{mm}} entre el escudo y la tapa inferior. La pasta, el escudo
+y la carcasa apenas suman \SI{0.4}{K}, y el resto (\SI{18.5}{K}) corresponde
+al paso de la carcasa al aire por convección y radiación.
+
+\begin{table}[H]
+\centering
+\caption{Temperatura estacionaria [°C] en la vertical $x=\SI{165}{mm}$
+(centro del SoC).}
+\label{tab:perfil}
+\begin{tabular}{lccc}
+\toprule
+Posición & Original & A: pad & D: pad+cobre+soporte \\
+\midrule
+SoC / placa base & 71,37 & 48,86 & 46,97 \\
+Pasta / SoC & 71,38 & 48,80 & 46,91 \\
+Escudo / pasta & 71,18 & 48,30 & 46,40 \\
+Escudo (cara inferior) & 71,17 & 48,25 & 46,39 \\
+Tapa inferior (cara interior) & 44,54 & 47,59 & 45,87 \\
+Tapa inferior (cara exterior) & 44,54 & 47,59 & 45,86 \\
+\bottomrule
+\end{tabular}
+\end{table}
 %=====================================================================
-% TODO: campos a distintos tiempos, convergencia al estacionario
 
 %=====================================================================
 \section{Diseños alternativos pasivos}
 %=====================================================================
-% TODO
+El análisis de la tabla~\ref{tab:perfil} indica que la mejora prioritaria es
+eliminar la cámara de aire. Se proponen y evalúan tres modificaciones
+acumulativas, todas sin ventilación activa:
+\begin{description}
+  \item[A: \emph{pad} térmico.] Se rellena con un \emph{pad} de silicona de
+        $k=\SI{12.8}{W/(m\,K)}$ la zona de $40\times\SI{1.2}{mm}$ entre el
+        escudo y la tapa inferior. Es la modificación que hacen muchos
+        usuarios del M2 Air \cite{9to5mod,tomsmod}, con \emph{pads} de 1--1,5 mm.
+  \item[B: A + difusor de cobre.] El escudo de acero con grafito se sustituye
+        por una lámina de cobre de \SI{0.2}{mm} y \SI{150}{mm} de ancho, al
+        estilo del disipador de aluminio del MacBook Air M1.
+  \item[D: B + soporte de \SI{20}{mm}.] Se eleva el portátil \SI{20}{mm}
+        sobre la mesa para que el aire circule también bajo la tapa inferior,
+        que con el \emph{pad} pasa a ser la superficie más caliente.
+        (Un caso intermedio C, con patas de \SI{5}{mm}, mejoró menos de
+        \SI{0.1}{\celsius} respecto de B.)
+\end{description}
+
+\begin{table}[H]
+\centering
+\caption{Resultados estacionarios de los diseños ($P=\SI{8.3}{W}$,
+$T_\infty=\SI{26}{\celsius}$).}
+\label{tab:disenos}
+\begin{tabular}{lccccc}
+\toprule
+Diseño & $T_\text{SoC}$ máx. & $T$ base máx. & $T$ teclado máx. & Radiación & Convección \\
+ & [°C] & [°C] & [°C] & [W] & [W] \\
+\midrule
+Original & 71,4 & 44,6 & 42,7 & 5,34 & 2,98 \\
+A: \emph{pad} & 48,9 & 47,6 & 43,2 & 5,34 & 2,92 \\
+B: A + cobre & 48,6 & 47,5 & 43,2 & 5,35 & 3,05 \\
+D: B + soporte 20 mm & 47,0 & 45,9 & 42,0 & 4,92 & 3,38 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{soc_A_t160.png}
+\includegraphics[width=0.75\textwidth]{campo_A_t160.png}
+\includegraphics[width=0.75\textwidth]{campo_D_t160.png}
+\caption{Diseño A: detalle de la zona del SoC (arriba) y campo exterior
+(centro). Diseño D con el portátil elevado \SI{20}{mm}: el aire pasa por
+debajo del equipo (abajo).}
+\label{fig:disenos}
+\end{figure}
+
+\paragraph{Análisis.}
+\begin{itemize}
+  \item El \emph{pad} baja el SoC \SI{22.5}{\celsius}, de 71,4 a
+        \SI{48.9}{\celsius}. A cambio, la base sube \SI{3}{\celsius}, porque el
+        calor llega a ella concentrado bajo el SoC. Esto coincide con lo que
+        cuentan los usuarios del \emph{mod} (``la base se nota más caliente'')
+        \cite{tomsmod}. Con la misma temperatura límite del chip, el equipo
+        podría disipar mucha más potencia antes de limitar la frecuencia.
+  \item Una vez eliminada la cámara de aire, el cuello de botella ya no está
+        dentro del portátil, sino en la cesión de calor de la carcasa al
+        ambiente. Por eso el difusor de cobre apenas aporta (\SI{0.3}{\celsius}):
+        la tapa de aluminio ya reparte bien el calor.
+  \item Elevar el equipo aporta \SI{1.9}{\celsius} más. La convección aumenta
+        un 11\,\%, aunque una superficie caliente mirando hacia abajo convecta
+        mal. Parte de esa ganancia se compensa porque la carcasa, algo más
+        fría, radia menos.
+  \item En todos los casos la radiación evacúa alrededor del 60\,\% del calor.
+        Un equipo pasivo depende tanto de la emisividad de su superficie como
+        de la convección.
+\end{itemize}
 
 %=====================================================================
 \section{Conclusiones}
 %=====================================================================
-% TODO
+\begin{enumerate}
+  \item Se ha resuelto con FreeFEM un problema conjugado acoplado en los dos
+        sentidos. El aire exterior se calcula con Navier--Stokes incompresible
+        con flotación de Boussinesq (método de Chorin y características), y
+        la temperatura en el aire y en los nueve componentes del portátil,
+        con radiación en la carcasa. Las velocidades no se imponen: las genera
+        el propio calor del equipo (penacho laminar de hasta
+        \SI{0.17}{m/s}).
+  \item El modelo 2,5D, con una profundidad por región, reproduce sin ajustar
+        ningún parámetro las temperaturas publicadas de la carcasa
+        (\SI{44.6}{\celsius} en la base y \SI{42.7}{\celsius} en el teclado).
+        La temperatura del SoC queda un 13\,\% por debajo de la medida, por
+        razones identificadas: la lectura del sensor depende de la zona del
+        chip que genera el calor, y el 2D no recoge la constricción
+        tridimensional.
+  \item Todas las simulaciones se han prolongado hasta que las temperaturas de
+        los sólidos variaban menos de \SI{0.03}{\celsius} en los últimos
+        \SI{20}{s}, con el balance de energía cerrado (radiación + convección
+        $=$ potencia generada). Para ello ha sido clave acelerar el
+        transitorio de los sólidos, lo que no altera el estacionario.
+  \item En el diseño de Apple, el 59\,\% de la diferencia de temperatura entre
+        el chip y el ambiente se pierde en una cámara de aire de
+        \SI{1.2}{mm}. Rellenarla con un \emph{pad} térmico baja el SoC
+        \SI{22.5}{\celsius}, a costa de una base \SI{3}{\celsius} más caliente.
+        Es la modificación más eficaz con diferencia y coincide con la que
+        aplican los usuarios.
+  \item Una vez eliminada esa resistencia, el límite pasa a ser la cesión de
+        calor de la carcasa al ambiente, de la que la radiación aporta cerca
+        del 60\,\%. Un difusor de cobre apenas mejora (\SI{0.3}{\celsius}), y
+        elevar el equipo \SI{20}{mm} aporta \SI{1.9}{\celsius} más.
+  \item \textbf{Recomendación de diseño:} unir térmicamente el escudo del SoC
+        con la tapa inferior mediante un \emph{pad} o una pieza conductora
+        integrada de fábrica. Para seguir mejorando sin ventilador, hay que
+        actuar sobre la superficie exterior (mayor área efectiva y
+        emisividad alta) y no sobre el interior.
+  \item \textbf{Limitaciones:} el corte 2D por el plano medio, la geometría
+        interna estimada a partir de fotografías, las potencias de la placa y
+        la batería estimadas, la mesa adiabática y la ausencia de la pantalla
+        (que en uso está abierta y modifica el penacho).
+\end{enumerate}
 
 %=====================================================================
 \section{Uso de inteligencia artificial}
