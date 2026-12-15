@@ -1,0 +1,483 @@
+// #####################################################################
+//  TRABAJO FINAL EDP - FreeFEM
+//  Disipacion pasiva de calor en un MacBook Air M2: Navier-Stokes
+//  incompresible + Boussinesq (aire exterior) y temperatura conjugada
+//  (aire + componentes del portatil) con radiacion.
+//  Fichero UNICO y autocontenido: geometria + malla + solver.
+//
+//  Ejecucion del caso base (diseno original, ~1 h):
+//    FreeFem++ -nw macbook_ns_termico_completo.edp -hfac 1.5 -fmasa 40 -tfin 160
+//  Diseno A (pad):              anadir  -diseno 1
+//  Diseno B (pad + cobre):      anadir  -diseno 2
+//  Diseno D (B + soporte 20mm): anadir  -diseno 2 -gap 20
+//  Transitorio real con enfriamiento:
+//    FreeFem++ -nw macbook_ns_termico_completo.edp -hfac 1.5 -fmasa 1 -tfin 1080 -tcarga 660
+//  Malla fina: -hfac 1.0
+// #####################################################################
+
+// =====================================================================
+//  MacBook Air M2 (sin ventilador) - Conveccion natural conjugada 2D
+//  ---------------------------------------------------------------------
+//  * Aire exterior: Navier-Stokes incompresible + aproximacion de
+//    Boussinesq (flotacion), metodo de proyeccion de Chorin con
+//    caracteristicas para el termino convectivo (como en clase).
+//  * Temperatura en TODO el dominio (aire + solidos), conduccion
+//    conjugada: rho*c*(dT/dt + u.grad T) = div(k grad T) + Q
+//    con transporte por caracteristicas y difusion implicita.
+//  * Radiacion de la carcasa al ambiente (explicita, en Kelvin).
+//
+//  Uso:  FreeFem++ -nw macbook_ns_termico.edp [opciones]
+//    -diseno 0|1|2 0 = original, 1 = pad termico escudo-tapa (diseno A),
+//                  2 = pad + difusor de cobre (diseno B)
+//    -gap   g      holgura bajo el portatil [mm] (1 = patas originales)
+//    -wsoc  W      ancho (direccion z) del SoC y la pasta [m]
+//    -fmasa F      factor de reduccion de la capacidad termica de los
+//                  solidos (1 = real). No altera el estado estacionario.
+//    -tfin  t      tiempo final simulado [s]
+//    -tcarga t     instante en que termina la carga (enfriamiento)
+//    -dt    dt     paso de tiempo maximo [s]
+//    -tsnap t      intervalo entre capturas [s]
+//    -tag   s      sufijo para los ficheros de salida
+// =====================================================================
+
+include "getARGV.idp"
+
+// =============================== GEOMETRIA Y MALLA ===============================
+// =====================================================================
+//  MALLA 2D - MacBook Air M2 (13.6", 2022) apoyado sobre una mesa
+//  Corte vertical de delante (x=0) a detras (x=215 mm) pasando por el SoC.
+//  Geometria estimada a partir de las especificaciones de Apple
+//  (304.1 x 215 x 11.3 mm) y del desmontaje de iFixit (2022):
+//  SoC orientado hacia la tapa inferior, pasta termica + escudo metalico
+//  fino con cinta de grafito, SIN disipador, y una camara de aire entre
+//  el escudo y la tapa inferior (zona donde se aplica el "pad mod").
+//
+//  Fichero comun incluido por malla_macbook.edp y macbook_ns_termico.edp
+// =====================================================================
+
+real hfac = getARGV("-hfac", 1.0);   // factor global de tamano de malla
+real mm = 1.e-3;                 // todas las cotas se dan en mm
+func int nsg(real L, real h) { return max(1, lrint(abs(L)/h)); } // n. segmentos
+
+// ------------------------- parametros geometricos --------------------
+// Caja de aire exterior
+real xL = -200, xR = 415, yT = 400;       // mesa en y = 0
+// Portatil
+real L  = 215;        // fondo (delante -> bisagra)
+real H  = 11.3;       // espesor
+real g  = getARGV("-gap", 1.0);  // holgura bajo el portatil (patas de goma) [mm]
+real tb = 0.8;        // espesor tapa inferior de aluminio
+real tt = 1.0;        // espesor tapa superior (teclado/reposamanos)
+real tf = 1.5;        // pared frontal
+real tr = 3.0;        // pared trasera (zona de bisagra)
+// Interior: alturas medidas desde la cara inferior del portatil
+real yb  = g;                     // cota absoluta de la cara inferior
+real yci = yb + tb;               // suelo interior de la cavidad
+real ycs = yb + H - tt;           // techo interior de la cavidad
+real xci = tf, xcd = L - tr;      // paredes interiores de la cavidad
+// Bateria (pegada al chasis superior, bajo el trackpad)
+real xb1 = 10,  xb2 = 115, yb1 = yb + 2.3, yb2 = yb + 7.8;
+// Trackpad (entre bateria y reposamanos)
+real xt1 = 20,  xt2 = 100;        // yt: de yb2 a ycs
+// Placa base (PCB)
+real xp1 = 120, xp2 = 205, yp1 = yb + 3.3, yp2 = yb + 4.3;
+// SoC M2 (encapsulado + die), cara hacia abajo
+real xs1 = 155, xs2 = 175, ys1 = yb + 2.3;   // ys2 = yp1
+// Pasta termica (0.1 mm)
+real yq1 = yb + 2.2;                          // yq2 = ys1
+// Escudo metalico + grafito (0.2 mm)
+real xe1 = 125, xe2 = 200, ye1 = yb + 2.0;   // ye2 = yq1
+// Zona del pad (aire en el diseno original; pad termico en el diseno A)
+real xd1 = 145, xd2 = 185;                    // de yci a ye1
+
+// ------------------------- tamanos de malla (mm) ---------------------
+real hfar  = 10*hfac;     // aire lejano
+real hnear = 0.6*hfac;    // superficie exterior del portatil
+real hgap  = 0.5*hfac;    // mesa bajo el portatil
+real hin   = 0.5*hfac;    // interior del portatil
+real hthin = 0.2*hfac;    // escudo
+real hpas  = 0.05*min(1.,hfac);  // pasta termica (>= 2 elementos en su espesor)
+real hsoc  = 0.15*hfac;   // SoC
+
+// ------------------------- etiquetas de contorno ---------------------
+int lMesa = 1, lLat = 2, lSup = 3, lPort = 4, lBase = 5, lInt = 10;
+// 1 mesa (pared, adiabatica) | 2 laterales abiertos | 3 techo abierto
+// 4 superficie superior+frontal+trasera del portatil | 5 cara inferior del portatil
+
+// ======================= CONTORNO EXTERIOR (aire) ====================
+real xm1 = -10, xm2 = L + 10;     // tramo fino de mesa bajo el portatil
+border wm1(t=xL, xm1)  { x=t*mm;  y=0;     label=lMesa; }
+border wm2(t=xm1, xm2) { x=t*mm;  y=0;     label=lMesa; }
+border wm3(t=xm2, xR)  { x=t*mm;  y=0;     label=lMesa; }
+border wa2(t=0, yT)    { x=xR*mm; y=t*mm;  label=lLat;  }
+border wa3(t=xR, xL)   { x=t*mm;  y=yT*mm; label=lSup;  }
+border wa4(t=yT, 0)    { x=xL*mm; y=t*mm;  label=lLat;  }
+
+// ======================= SUPERFICIE EXTERIOR PORTATIL ================
+border wp1(t=0, L)       { x=t*mm; y=yb*mm;     label=lBase; }
+border wp2(t=yb, yb+H)   { x=L*mm; y=t*mm;      label=lPort; }
+border wp3(t=L, 0)       { x=t*mm; y=(yb+H)*mm; label=lPort; }
+border wp4(t=yb+H, yb)   { x=0;    y=t*mm;      label=lPort; }
+
+// ======================= CAVIDAD INTERIOR (cara interna chasis) ======
+border wcb1(t=xci, xd1)  { x=t*mm; y=yci*mm; label=lInt; }
+border wcb2(t=xd1, xd2)  { x=t*mm; y=yci*mm; label=lInt; }   // base del pad
+border wcb3(t=xd2, xcd)  { x=t*mm; y=yci*mm; label=lInt; }
+border wcr(t=yci, ycs)  { x=xcd*mm; y=t*mm; label=lInt; }
+border wct1(t=xcd, xt2)  { x=t*mm; y=ycs*mm; label=lInt; }
+border wct2(t=xt2, xt1)  { x=t*mm; y=ycs*mm; label=lInt; }   // techo trackpad
+border wct3(t=xt1, xci)  { x=t*mm; y=ycs*mm; label=lInt; }
+border wcl(t=ycs, yci)  { x=xci*mm; y=t*mm; label=lInt; }
+
+// ======================= BATERIA =====================================
+border wbb(t=xb1, xb2)  { x=t*mm; y=yb1*mm; label=lInt; }
+border wbr(t=yb1, yb2)  { x=xb2*mm; y=t*mm; label=lInt; }
+border wbt1(t=xb2, xt2)  { x=t*mm; y=yb2*mm; label=lInt; }
+border wbt2(t=xt2, xt1)  { x=t*mm; y=yb2*mm; label=lInt; }   // base trackpad
+border wbt3(t=xt1, xb1)  { x=t*mm; y=yb2*mm; label=lInt; }
+border wbl(t=yb2, yb1)  { x=xb1*mm; y=t*mm; label=lInt; }
+
+// ======================= TRACKPAD ====================================
+border wtr(t=yb2, ycs)  { x=xt2*mm; y=t*mm; label=lInt; }
+border wtl(t=ycs, yb2)  { x=xt1*mm; y=t*mm; label=lInt; }
+
+// ======================= PLACA BASE ==================================
+border wpb1(t=xp1, xs1)  { x=t*mm; y=yp1*mm; label=lInt; }
+border wpb2(t=xs1, xs2)  { x=t*mm; y=yp1*mm; label=lInt; }   // techo SoC
+border wpb3(t=xs2, xp2)  { x=t*mm; y=yp1*mm; label=lInt; }
+border wpr(t=yp1, yp2)  { x=xp2*mm; y=t*mm; label=lInt; }
+border wpt(t=xp2, xp1)  { x=t*mm; y=yp2*mm; label=lInt; }
+border wpl(t=yp2, yp1)  { x=xp1*mm; y=t*mm; label=lInt; }
+
+// ======================= SoC =========================================
+border wsr(t=ys1, yp1)  { x=xs2*mm; y=t*mm; label=lInt; }
+border wsl(t=yp1, ys1)  { x=xs1*mm; y=t*mm; label=lInt; }
+border wsq(t=xs1, xs2)  { x=t*mm; y=ys1*mm; label=lInt; }   // SoC / pasta
+
+// ======================= PASTA TERMICA ===============================
+border wqr(t=yq1, ys1)  { x=xs2*mm; y=t*mm; label=lInt; }
+border wql(t=ys1, yq1)  { x=xs1*mm; y=t*mm; label=lInt; }
+
+// ======================= ESCUDO + GRAFITO ============================
+border web1(t=xe1, xd1)  { x=t*mm; y=ye1*mm; label=lInt; }
+border web2(t=xd1, xd2)  { x=t*mm; y=ye1*mm; label=lInt; }   // techo del pad
+border web3(t=xd2, xe2)  { x=t*mm; y=ye1*mm; label=lInt; }
+border wer(t=ye1, yq1)  { x=xe2*mm; y=t*mm; label=lInt; }
+border wet1(t=xe2, xs2)  { x=t*mm; y=yq1*mm; label=lInt; }
+border wet2(t=xs2, xs1)  { x=t*mm; y=yq1*mm; label=lInt; }   // pasta / escudo
+border wet3(t=xs1, xe1)  { x=t*mm; y=yq1*mm; label=lInt; }
+border wel(t=yq1, ye1)  { x=xe1*mm; y=t*mm; label=lInt; }
+
+// ======================= ZONA DEL PAD ================================
+border wdr(t=yci, ye1)  { x=xd2*mm; y=t*mm; label=lInt; }
+border wdl(t=ye1, yci)  { x=xd1*mm; y=t*mm; label=lInt; }
+
+// ======================= CONSTRUCCION DE LA MALLA ====================
+mesh Th = buildmesh(
+    wm1(nsg(xm1-xL, hfar)) + wm2(nsg(xm2-xm1, hgap)) + wm3(nsg(xR-xm2, hfar))
+  + wa2(nsg(yT, hfar)) + wa3(nsg(xR-xL, hfar)) + wa4(nsg(yT, hfar))
+  + wp1(nsg(L, hnear)) + wp2(nsg(H, hnear)) + wp3(nsg(L, hnear)) + wp4(nsg(H, hnear))
+  + wcb1(nsg(xd1-xci, hin)) + wcb2(nsg(xd2-xd1, hthin)) + wcb3(nsg(xcd-xd2, hin))
+  + wcr(nsg(ycs-yci, hin))
+  + wct1(nsg(xcd-xt2, hin)) + wct2(nsg(xt2-xt1, hin)) + wct3(nsg(xt1-xci, hin))
+  + wcl(nsg(ycs-yci, hin))
+  + wbb(nsg(xb2-xb1, hin)) + wbr(nsg(yb2-yb1, hin))
+  + wbt1(nsg(xb2-xt2, hin)) + wbt2(nsg(xt2-xt1, hin)) + wbt3(nsg(xt1-xb1, hin))
+  + wbl(nsg(yb2-yb1, hin))
+  + wtr(nsg(ycs-yb2, hin)) + wtl(nsg(ycs-yb2, hin))
+  + wpb1(nsg(xs1-xp1, hin)) + wpb2(nsg(xs2-xs1, hsoc)) + wpb3(nsg(xp2-xs2, hin))
+  + wpr(nsg(yp2-yp1, hin)) + wpt(nsg(xp2-xp1, hin)) + wpl(nsg(yp2-yp1, hin))
+  + wsr(nsg(yp1-ys1, hsoc)) + wsl(nsg(yp1-ys1, hsoc)) + wsq(nsg(xs2-xs1, hpas))
+  + wqr(nsg(ys1-yq1, hpas)) + wql(nsg(ys1-yq1, hpas))
+  + web1(nsg(xd1-xe1, hthin)) + web2(nsg(xd2-xd1, hthin)) + web3(nsg(xe2-xd2, hthin))
+  + wer(nsg(yq1-ye1, hthin))
+  + wet1(nsg(xe2-xs2, hthin)) + wet2(nsg(xs2-xs1, hpas)) + wet3(nsg(xs1-xe1, hthin))
+  + wel(nsg(yq1-ye1, hthin))
+  + wdr(nsg(ye1-yci, hthin)) + wdl(nsg(ye1-yci, hthin))
+);
+
+// ======================= IDENTIFICACION DE REGIONES ==================
+int rAire    = Th(-100*mm, 200*mm).region;            // aire exterior
+int rChasis  = Th(50*mm,   (yb+0.4)*mm).region;       // aluminio
+int rCavidad = Th(5*mm,    (yb+5)*mm).region;         // aire interior
+int rBat     = Th(60*mm,   (yb+5)*mm).region;         // bateria
+int rTrack   = Th(60*mm,   (yb+9)*mm).region;         // trackpad
+int rPCB     = Th(130*mm,  (yb+3.8)*mm).region;       // placa base
+int rSoC     = Th(165*mm,  (yb+2.8)*mm).region;       // SoC
+int rPasta   = Th(165*mm,  (yb+2.25)*mm).region;      // pasta termica
+int rEscudo  = Th(130*mm,  (yb+2.1)*mm).region;       // escudo + grafito
+int rPad     = Th(165*mm,  (yb+1.4)*mm).region;       // zona del pad
+
+string[int] nombre = ["Aire exterior","Chasis Al","Aire interior","Bateria",
+                      "Trackpad","Placa base","SoC M2","Pasta termica",
+                      "Escudo+grafito","Zona pad"];
+int[int] reg = [rAire,rChasis,rCavidad,rBat,rTrack,rPCB,rSoC,rPasta,rEscudo,rPad];
+
+// Malla solo del fluido exterior (para Navier-Stokes)
+mesh Thf = trunc(Th, region==rAire);
+
+// =============================== SOLVER ===============================
+
+// --------------------------- opciones --------------------------------
+int    diseno = getARGV("-diseno", 0);
+real   Wsoc   = getARGV("-wsoc", 0.02);
+real   Fmasa  = getARGV("-fmasa", 1.);
+real   tfin   = getARGV("-tfin", 600.);
+real   tcarga = getARGV("-tcarga", 1.e30);
+real   dtmax  = getARGV("-dt", 0.02);
+real   tsnap  = getARGV("-tsnap", 60.);
+string tag    = getARGV("-tag", "d" + diseno);
+real   cflObj = 0.9;                 // numero de Courant objetivo
+
+// --------------------------- datos fisicos ---------------------------
+real Tinf  = 26.;                    // ambiente [C] (medido)
+real TK    = 273.15;
+real grav  = 9.81;
+real beta  = 1./(Tinf + TK);         // gas ideal [1/K]
+real nu    = 1.6e-5;                 // viscosidad cinematica aire [m2/s]
+real sigma = 5.670374e-8;            // Stefan-Boltzmann
+real emis  = 0.8;                    // emisividad aluminio anodizado
+
+// Potencias (W, del equipo real) -> por unidad de profundidad (W/m)
+real PSoC   = 6.8;     // CPU+GPU medido con powermetrics (media en carga)
+real PPCB   = 1.0;     // DRAM, PMIC, SSD y resto de la placa (estimado)
+real PBat   = 0.5;     // perdidas de carga de la bateria (estimado)
+real PSoCr  = 0.1, PPCBr = 0.5;      // reposo tras la carga (enfriamiento)
+
+// Materiales, en el orden de reg[]:
+// Aire, Chasis Al, Aire int., Bateria, Trackpad, PCB, SoC, Pasta, Escudo, Pad
+real[int] rho = [1.16, 2700, 1.16, 2100, 2200, 1850, 2330, 2500, 7000, 1.16];
+real[int] cp  = [1007, 900,  1007, 1000, 800,  1100, 700,  1000, 500,  1007];
+real[int] kx  = [0.026, 167, 0.026, 25,  1.0,  35,   130,  3,    160,  0.026];
+real[int] ky  = [0.026, 167, 0.026, 1.0, 1.0,  0.5,  130,  3,    15,   0.026];
+if (diseno >= 1) {             // A: pad termico 12.8 W/mK (Thermalright Odyssey)
+    rho[9] = 3000; cp[9] = 1000; kx[9] = 12.8; ky[9] = 12.8;
+}
+
+// --------------------------- espacios --------------------------------
+fespace Vh(Th, P1);            // temperatura (dominio completo)
+fespace Ph(Th, P0);            // propiedades por region
+fespace Vf(Thf, P1);           // velocidad y presion (aire exterior)
+fespace Pf(Thf, P0);
+
+// Modelo 2.5D: cada region tiene una profundidad W (direccion z, normal al
+// corte). La ecuacion de la energia se escribe como la de una aleta de
+// seccion variable:  W rho c (dT/dt + u.grad T) = div(W K grad T) + W Q
+// Aire ext., chasis, aire int., bateria, trackpad, PCB, SoC, pasta, escudo, pad
+real Wext = 0.304;                                   // ancho del portatil
+real[int] Wz = [Wext, Wext, 0.29, 0.25, 0.13, 0.10, Wsoc, Wsoc, 0.08, 0.04];
+if (diseno >= 2) {             // B: difusor de cobre en lugar del escudo de acero
+    rho[8] = 8930; cp[8] = 385; kx[8] = 390; ky[8] = 390; Wz[8] = 0.15;
+}
+Ph Wd = 0;
+for (int i = 0; i < reg.n; i++) Wd = Wd + (region == reg[i]) * Wz[i];
+
+Ph rhoc = 0, rhocReal = 0, Kx = 0, Ky = 0;
+for (int i = 0; i < reg.n; i++) {
+    real esc = (i == 0) ? 1. : 1./Fmasa;          // solo solidos/aire interno
+    rhoc     = rhoc     + (region == reg[i]) * rho[i]*cp[i]*esc*Wz[i];   // W*rho*c
+    rhocReal = rhocReal + (region == reg[i]) * rho[i]*cp[i]*Wz[i];
+    Kx = Kx + (region == reg[i]) * kx[i]*Wz[i];                          // W*k
+    Ky = Ky + (region == reg[i]) * ky[i]*Wz[i];
+}
+real ASoC = int2d(Th, rSoC)(1.), APCB = int2d(Th, rPCB)(1.), ABat = int2d(Th, rBat)(1.);
+Ph Qv;
+func real fuentes(real ps, real pp, real pb) {
+    // W*Q = P/A2D: la potencia total no depende de la profundidad elegida
+    Qv = (region == rSoC)*ps/ASoC + (region == rPCB)*pp/APCB + (region == rBat)*pb/ABat;
+    return int2d(Th)(Qv);                          // potencia total [W]
+}
+real Ptot = fuentes(PSoC, PPCB, PBat);
+
+// Mascaras nodales para estadisticas
+Vh mSoC = 0, mAl = 0;
+for (int k = 0; k < Th.nt; k++) {
+    if (Th[k].region == rSoC)    for (int j = 0; j < 3; j++) mSoC[][Th[k][j]] = 1;
+    if (Th[k].region == rChasis) for (int j = 0; j < 3; j++) mAl[][Th[k][j]]  = 1;
+}
+Vh mBot = abs(y - yb*mm) < 1.e-9, mTop = abs(y - (yb+H)*mm) < 1.e-9;
+
+// --------------------------- incognitas ------------------------------
+Vf u = 0, v = 0, p = 0, us, vs, phi, uold, vold, fu, fv, Tf, w;
+Vh T = Tinf, Told, Tst, ug = 0, vg = 0, wT;
+
+matrix IVh = interpolate(Vh, Vf, inside = 1);  // velocidad aire -> malla global
+matrix ITf = interpolate(Vf, Vh);              // temperatura -> malla fluido
+Vh mFl = 0;                                     // 1 en nodos del aire exterior
+for (int k = 0; k < Th.nt; k++)
+    if (Th[k].region == rAire) for (int j = 0; j < 3; j++) mFl[][Th[k][j]] = 1;
+Vh mSol = 0;                                    // 1 en nodos de los solidos
+for (int k = 0; k < Th.nt; k++)
+    if (Th[k].region != rAire) for (int j = 0; j < 3; j++) mSol[][Th[k][j]] = 1;
+
+real dt = dtmax;
+
+// --------------------------- formas variacionales --------------------
+// Momento: no deslizamiento en mesa y portatil. En las fronteras abiertas
+// (p = 0) se anula la componente TANGENCIAL y la normal es libre (condicion
+// natural): laterales -> v = 0, u libre; techo -> u = 0, v libre.
+varf vMomU(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
+                 + on(lMesa, lPort, lBase, lSup, a = 0);
+varf vMomV(a, w) = int2d(Thf)(a*w/dt + nu*(dx(a)*dx(w) + dy(a)*dy(w)))
+                 + on(lMesa, lPort, lBase, lLat, a = 0);
+// Correccion de presion: Lap(phi) = div(U*)/dt, phi = 0 en fronteras abiertas
+varf vPhi(a, w) = int2d(Thf)(dx(a)*dx(w) + dy(a)*dy(w)) + on(lLat, lSup, a = 0);
+// Matrices auxiliares para construir los segundos miembros como productos
+// matriz-vector (equivalente a ensamblar las formas lineales en cada paso)
+varf vM(a, w)   = int2d(Thf)(a*w);                       // masa
+varf vBx(a, w)  = int2d(Thf)(dx(a)*w);                   // (dx a, w)
+varf vBy(a, w)  = int2d(Thf)(dy(a)*w);                   // (dy a, w)
+varf vML(a, w)  = int2d(Thf, qft = qf1pTlump)(a*w);      // masa condensada
+varf vBCu(a, w) = on(lMesa, lPort, lBase, lSup, a = 1);  // nodos Dirichlet u
+varf vBCv(a, w) = on(lMesa, lPort, lBase, lLat, a = 1);  // nodos Dirichlet v
+varf vBCp(a, w) = on(lLat, lSup, a = 1);                 // nodos Dirichlet phi
+matrix Mf = vM(Vf, Vf), Bx = vBx(Vf, Vf), By = vBy(Vf, Vf);
+real[int] mlump = vML(0, Vf);  { matrix ML = vML(Vf, Vf); mlump = ML.diag; }
+real[int] libU = vBCu(0, Vf, tgv = 1); libU = -libU; libU += 1.;  // 0 en Dirichlet
+real[int] libV = vBCv(0, Vf, tgv = 1); libV = -libV; libV += 1.;
+real[int] libP = vBCp(0, Vf, tgv = 1); libP = -libP; libP += 1.;
+
+// Energia: caracteristicas + difusion implicita; T = Tinf en laterales
+// (entrada de aire ambiente), flujo nulo en mesa y techo, radiacion
+// explicita en la carcasa superior, frontal y trasera (etiqueta 4).
+varf vT(a, wT)   = int2d(Th)(rhoc*a*wT/dt + Kx*dx(a)*dx(wT) + Ky*dy(a)*dy(wT))
+                 + on(lLat, a = Tinf);
+varf vMrc(a, wT) = int2d(Th)(rhoc*a*wT);                 // masa rho*c
+varf vMb(a, wT)  = int1d(Th, lPort)(Wext*a*wT);          // masa de contorno (x W)
+varf vQ(a, wT)   = int2d(Th)(Qv*wT);
+varf vBCT(a, wT) = on(lLat, a = 1);
+varf vBCTv(a, wT)= on(lLat, a = Tinf);
+matrix Mrc = vMrc(Vh, Vh), Mb = vMb(Vh, Vh);
+real[int] bQ = vQ(0, Vh);
+real[int] libT = vBCT(0, Vh, tgv = 1); libT = -libT; libT += 1.;
+real[int] valT = vBCTv(0, Vh);                           // tgv*Tinf
+
+matrix AmU, AmV, AT;
+matrix Aphi = vPhi(Vf, Vf, solver = UMFPACK);
+func int montar() {
+    AmU = vMomU(Vf, Vf, solver = UMFPACK);
+    AmV = vMomV(Vf, Vf, solver = UMFPACK);
+    AT   = vT(Vh, Vh, solver = UMFPACK);
+    return 0;
+}
+montar();
+
+// --------------------------- comprobaciones previas -------------------
+cout << "================ MacBook Air M2 - NS + energia ================" << endl;
+cout << " diseno = " << diseno << "  Wsoc = " << Wsoc << " m  Fmasa = " << Fmasa << endl;
+cout << " Malla global " << Th.nv << " nodos; aire " << Thf.nv << " nodos" << endl;
+cout << " Potencia total integrada = " << Ptot << " W (esperado "
+     << PSoC + PPCB + PBat << " W)" << endl;
+cout << " Long. etiqueta 4 = " << int1d(Th, lPort)(1.)/mm << " mm (esperado "
+     << L + 2*H << ")" << endl;
+cout << " Long. etiqueta 5 = " << int1d(Th, lBase)(1.)/mm << " mm" << endl;
+
+// --------------------------- ficheros de salida ----------------------
+ofstream serie("serie_" + tag + ".txt");
+serie << "# t[s] t_real[s] dt TSoCmax TSoCmed TAlmax TbaseMed TbaseMax TtopMed TtopMax "
+      << "Umax CFL Pin Prad Pconv dEdt dTdtmax Psup" << endl;
+
+func int captura(real tt) {
+    string s = tag + "_t" + lrint(tt);
+    plot(T, fill = 1, value = 1, nbiso = 40, bb = [[-20*mm, -2*mm], [235*mm, 40*mm]],
+         ps = "capturas/T_" + s + ".eps", cmm = "T [C]  t = " + tt + " s");
+    plot(T, fill = 1, value = 1, nbiso = 40, bb = [[140*mm, 0], [190*mm, 8*mm]],
+         ps = "capturas/Tsoc_" + s + ".eps", cmm = "T [C] zona SoC  t = " + tt + " s");
+    plot(Tf, [u, v], fill = 1, value = 1, nbiso = 30, coef = 0.05,
+         bb = [[-100*mm, 0], [315*mm, 250*mm]],
+         ps = "capturas/UT_" + s + ".eps", cmm = "T y velocidad  t = " + tt + " s");
+    // datos para figuras de la memoria (python)
+    { ofstream f("datos/T_" + s + ".txt");  f.precision(8); f << T[] << endl; }
+    { ofstream f("datos/U_" + s + ".txt");  f.precision(8); f << u[] << endl << v[] << endl; }
+    return 0;
+}
+exec("mkdir -p datos capturas");
+savemesh(Th, "datos/Th_" + tag + ".msh"); savemesh(Thf, "datos/Thf_" + tag + ".msh");
+
+// --------------------------- bucle temporal --------------------------
+real t = 0., proxSnap = 0.;
+int it = 0;
+bool enCarga = true;
+Pf hT = hTriangle;
+while (t < tfin - 1.e-9) {
+    // ---- paso de tiempo segun el numero de Courant (hmin solo en aire)
+    Pf rate = sqrt(u*u + v*v)/hT;
+    real dtn = dt;
+    while (dtn*rate[].max > cflObj) dtn /= 2.;
+    if (dtn*rate[].max < cflObj/4 && 2*dtn <= dtmax) dtn *= 2.;
+    if (dtn != dt) { dt = dtn; montar(); cout << "   * nuevo dt = " << dt << endl; }
+
+    // ---- final de la carga: paso a reposo
+    if (enCarga && t >= tcarga) { Ptot = fuentes(PSoCr, PPCBr, PBat); bQ = vQ(0, Vh); enCarga = false; }
+
+    uold = u; vold = v; Told[] = T[];
+
+    // ---- 1) Navier-Stokes + Boussinesq (Chorin)
+    Tf[] = ITf*Told[];
+    fu = convect([uold, vold], -dt, uold);
+    fv = convect([uold, vold], -dt, vold);
+    real[int] b(Vf.ndof), tmp(Vf.ndof);
+    // predictor u*:  (1/dt) M u* + nu K u* = (1/dt) M fu - (dx p, w)
+    tmp = fu[]; tmp /= dt;  b = Mf*tmp;  tmp = Bx*p[];  b -= tmp;  b .*= libU;
+    us[] = AmU^-1*b;
+    // predictor v*: incluye la flotacion g*beta*(T - Tinf)
+    Vf fy = fv/dt + grav*beta*(Tf - Tinf);
+    b = Mf*fy[];  tmp = By*p[];  b -= tmp;  b .*= libV;
+    vs[] = AmV^-1*b;
+    // correccion de presion
+    b = Bx*us[];  tmp = By*vs[];  b += tmp;  b /= -dt;  b .*= libP;
+    phi[] = Aphi^-1*b;
+    p[] += phi[];
+    // proyeccion (masa condensada): u = u* - dt grad(phi)
+    tmp = Bx*phi[]; tmp ./= mlump; u[] = us[]; u[] -= dt*tmp; u[] .*= libU;
+    tmp = By*phi[]; tmp ./= mlump; v[] = vs[]; v[] -= dt*tmp; v[] .*= libV;
+
+    // ---- 2) Energia en todo el dominio con la velocidad nueva
+    ug[] = IVh*u[]; ug[] .*= mFl[];
+    vg[] = IVh*v[]; vg[] .*= mFl[];
+    Tst = convect([ug, vg], -dt, Told);
+    // segundo miembro: (rho c/dt) M T* + Q - radiacion (explicita)
+    Vh qrad = emis*sigma*((Told+TK)^4 - (Tinf+TK)^4);
+    real[int] bT = Mrc*Tst[]; bT /= dt; bT += bQ;
+    real[int] br = Mb*qrad[]; bT -= br;
+    bT .*= libT; bT += valT;
+    T[] = AT^-1*bT;
+
+    t += dt; it++;
+
+    // ---- monitorizacion
+    if (it % 50 == 0 || t >= tfin - 1.e-9) {
+        Vh tmp;
+        real[int] aux = T[]; aux .*= mSoC[]; real TSmax = aux.max;
+        real TSmed = int2d(Th, rSoC)(T)/ASoC;
+        aux = T[]; aux .*= mAl[]; real TAmax = aux.max;
+        real TbMed = int1d(Th, lBase)(T)/(L*mm);
+        aux = T[]; aux .*= mBot[]; real TbMax = aux.max;
+        real TtMed = int1d(Th, lPort)(T*(y > (yb+H-0.01)*mm))/(L*mm);
+        aux = T[]; aux .*= mTop[]; real TtMax = aux.max;
+        Pf sp = sqrt(u*u + v*v);
+        real Umax = sp[].max, CFL = dt*rate[].max;
+        int kmax = sp[].imax;                       // triangulo con |u| maxima
+        real xUm = 0, yUm = 0;
+        for (int j = 0; j < 3; j++) { xUm += Thf[kmax][j].x/3; yUm += Thf[kmax][j].y/3; }
+        real Prad = Wext*int1d(Th, lPort)(emis*sigma*((T+TK)^4 - (Tinf+TK)^4));
+        real dEdt = int2d(Th)(rhoc*(T - Told))/dt;
+        real dEsol = int2d(Th)((region != rAire)*rhoc*(T - Told))/dt;
+        real Psup = Ptot - Prad - dEsol;           // calor cedido al aire exterior
+        tmp[] = T[] - Told[]; tmp[] .*= mSol[];      // solo solidos
+        real dTdt = max(tmp[].max, -tmp[].min)/dt;
+        real Pc = Ptot - Prad - dEdt;               // al aire por conveccion
+        cout << "t=" << t << " (real~" << t*Fmasa << " s) dt=" << dt
+             << " TSoC=" << TSmax << "/" << TSmed << " Tbase=" << TbMed << "/" << TbMax
+             << " Ttop=" << TtMed << "/" << TtMax << " Umax=" << Umax << " en(" << xUm/mm << "," << yUm/mm << ")mm CFL=" << CFL
+             << " Prad=" << Prad << " Pconv=" << Pc << " dT/dt=" << dTdt << endl;
+        serie << t << " " << t*Fmasa << " " << dt << " " << TSmax << " " << TSmed << " "
+              << TAmax << " " << TbMed << " " << TbMax << " " << TtMed << " " << TtMax << " "
+              << Umax << " " << CFL << " " << Ptot << " " << Prad << " " << Pc << " "
+              << dEdt << " " << dTdt << " " << Psup << endl;
+        serie.flush; cout.flush;
+    }
+    if (t >= proxSnap - 1.e-9) { captura(t); proxSnap += tsnap; }
+}
+captura(t);
+cout << "Fin de la simulacion: t = " << t << " s, " << it << " pasos" << endl;

@@ -1,2 +1,0 @@
-# t[s] t_real[s] dt TSoCmax TSoCmed TAlmax TbaseMed TbaseMax TtopMed TtopMax Umax CFL Pin Prad Pconv dEdt dTdtmax Psup
-0.2 0.2 0.02 26.5872 26.5408 26 26 26 26 26 1.91579e-09 3.74592e-08 8.3 1.80655e-08 -4.61539e-09 8.3 2.07809 3.51514e-06

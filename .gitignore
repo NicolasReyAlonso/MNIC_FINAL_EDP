@@ -9,3 +9,8 @@ memoria/*.out
 memoria/*.toc
 memoria/*.fls
 memoria/*.fdb_latexmk
+memoria/*.synctex.gz
+simulacion/capturas/
+simulacion/__pycache__/
+simulacion/*.msh
+*.eps

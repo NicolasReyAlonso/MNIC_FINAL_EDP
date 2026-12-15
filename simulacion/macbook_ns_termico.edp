@@ -187,18 +187,18 @@ serie << "# t[s] t_real[s] dt TSoCmax TSoCmed TAlmax TbaseMed TbaseMax TtopMed T
 func int captura(real tt) {
     string s = tag + "_t" + lrint(tt);
     plot(T, fill = 1, value = 1, nbiso = 40, bb = [[-20*mm, -2*mm], [235*mm, 40*mm]],
-         ps = "../figuras/T_" + s + ".eps", cmm = "T [C]  t = " + tt + " s");
+         ps = "capturas/T_" + s + ".eps", cmm = "T [C]  t = " + tt + " s");
     plot(T, fill = 1, value = 1, nbiso = 40, bb = [[140*mm, 0], [190*mm, 8*mm]],
-         ps = "../figuras/Tsoc_" + s + ".eps", cmm = "T [C] zona SoC  t = " + tt + " s");
+         ps = "capturas/Tsoc_" + s + ".eps", cmm = "T [C] zona SoC  t = " + tt + " s");
     plot(Tf, [u, v], fill = 1, value = 1, nbiso = 30, coef = 0.05,
          bb = [[-100*mm, 0], [315*mm, 250*mm]],
-         ps = "../figuras/UT_" + s + ".eps", cmm = "T y velocidad  t = " + tt + " s");
+         ps = "capturas/UT_" + s + ".eps", cmm = "T y velocidad  t = " + tt + " s");
     // datos para figuras de la memoria (python)
     { ofstream f("datos/T_" + s + ".txt");  f.precision(8); f << T[] << endl; }
     { ofstream f("datos/U_" + s + ".txt");  f.precision(8); f << u[] << endl << v[] << endl; }
     return 0;
 }
-exec("mkdir -p datos ../figuras");
+exec("mkdir -p datos capturas");
 savemesh(Th, "datos/Th_" + tag + ".msh"); savemesh(Thf, "datos/Thf_" + tag + ".msh");
 
 // --------------------------- bucle temporal --------------------------

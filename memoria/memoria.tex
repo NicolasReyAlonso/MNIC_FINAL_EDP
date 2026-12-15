@@ -310,6 +310,21 @@ Siguiendo el esquema de los programas de clase:
         características y difusión implícita; radiación explícita.
 \end{enumerate}
 
+\subsection{Fichero entregado y ejecución}
+Todo el problema (geometría, malla, Navier--Stokes, energía y salidas) está en
+el fichero \texttt{macbook\_ns\_termico\_completo.edp}. Los casos se
+seleccionan con opciones de línea de órdenes:
+\begin{lstlisting}
+FreeFem++ -nw macbook_ns_termico_completo.edp -hfac 1.5 -fmasa 40 -tfin 160
+   -diseno 0|1|2   original | A: pad | B: pad + cobre
+   -gap 20         soporte de 20 mm (diseno D, con -diseno 2)
+   -fmasa 1 -tfin 1080 -tcarga 660   transitorio real con enfriamiento
+   -hfac 1.0       malla fina
+\end{lstlisting}
+El programa escribe la evolución temporal (\texttt{serie\_*.txt}), capturas de
+FreeFEM (\texttt{capturas/*.eps}) y los campos de temperatura y velocidad
+(\texttt{datos/}) con los que se han dibujado las figuras de esta memoria.
+
 \subsection{Implementación eficiente}
 Las matrices que no cambian (masa, gradientes discretos, Laplaciano de la
 presión) se ensamblan una sola vez. Los segundos miembros se forman como
