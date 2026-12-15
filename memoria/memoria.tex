@@ -379,6 +379,74 @@ tres razones para esperar que el modelo quede algo por debajo:
         real empezó con el equipo ya templado, no a \SI{26}{\celsius}.
 \end{itemize}
 
+\subsection{Transitorio en tiempo real: carga y enfriamiento}
+Para comparar con la evolución medida se ha repetido el diseño original
+\textbf{sin acelerar la capacidad térmica} ($F=1$). La simulación reproduce la
+prueba: \SI{11}{min} de carga con \SI{8.3}{W} y \SI{7}{min} de enfriamiento
+con el equipo en reposo (SoC \SI{0.1}{W}, placa \SI{0.5}{W}, batería
+\SI{0.5}{W}), en total \SI{1080}{s} y 54\,000 pasos de tiempo
+(figura~\ref{fig:valid}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{validacion_real.png}
+\caption{Diseño original con la capacidad térmica real. Izquierda:
+temperaturas del modelo y lecturas del sensor CPU (Stats, resolución de un
+minuto). Derecha: enfriamiento adimensional del SoC tras la carga.}
+\label{fig:valid}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Carga.} El SoC sube en dos escalas de tiempo: en unos
+        \SI{2}{min} llega a \SI{52}{\celsius} (calentamiento del propio chip y
+        de la pasta) y después avanza lentamente, al ritmo de la carcasa. A
+        los \SI{11}{min} la base está a \SI{36}{\celsius}, lejos de su valor
+        estacionario de \SI{44.6}{\celsius}: \textbf{11 minutos no bastan para
+        el régimen estacionario}. La meseta de 76--\SI{78}{\celsius} de la
+        medida no es, por tanto, un equilibrio térmico, sino la regulación del
+        sistema operativo, que baja la frecuencia (los núcleos estaban a
+        \SI{1.45}{GHz}) para mantener la temperatura.
+  \item \textbf{Enfriamiento.} En forma adimensional, modelo y medida coinciden
+        en la caída rápida inicial: la mitad del exceso de temperatura se
+        pierde en $\approx\SI{1}{min}$, lo que corresponde a la pequeña inercia
+        térmica del SoC frente al hueco de aire. En la cola lenta, controlada
+        por la carcasa, el equipo real se enfría más despacio (0,31 frente a
+        0,21 a los \SI{6.5}{min}), porque su carcasa estaba más caliente.
+  \item \textbf{Diferencia absoluta.} El modelo queda unos \SI{15}{\celsius}
+        por debajo durante la carga. A las causas ya comentadas (sensor de los
+        núcleos frente a temperatura media) se suman que la prueba empezó con
+        el equipo encendido y templado, mientras que la simulación parte de
+        \SI{26}{\celsius} en todo el equipo, y que \texttt{powermetrics} solo
+        registró a partir del minuto 6. Al principio el chip, todavía sin
+        limitar la frecuencia, pudo consumir bastante más de \SI{6.8}{W}
+        \cite{tomshw}.
+\end{itemize}
+
+\subsection{Independencia de la malla}
+El diseño original se ha repetido con una malla más fina, con todos los
+tamaños divididos por 1,5 (\texttt{hfac}$=1$: 40\,619 nodos frente a 18\,491).
+Se usa el mismo criterio que en el ejercicio de clase de refrigeración del
+chip: una variación menor del 2\,\% en el aumento de temperatura respecto del
+ambiente.
+
+\begin{table}[H]
+\centering
+\caption{Estudio de malla, diseño original en el estacionario.}
+\label{tab:malla2}
+\begin{tabular}{lccc}
+\toprule
+Magnitud & Malla base & Malla fina & Variación de $\Delta T$ \\
+\midrule
+$T_\text{SoC}$ máx. & \SI{71.39}{\celsius} & \SI{71.20}{\celsius} & 0,4\,\% \\
+$T$ base máx. & \SI{44.63}{\celsius} & \SI{44.40}{\celsius} & 1,2\,\% \\
+$T$ teclado máx. & \SI{42.66}{\celsius} & \SI{42.42}{\celsius} & 1,4\,\% \\
+Radiación & \SI{5.34}{W} & \SI{5.24}{W} & 1,9\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+Todas las variaciones están por debajo del 2\,\%, así que la malla base es
+suficiente para las comparaciones entre diseños.
+
 %=====================================================================
 \section{Resultados: diseño original}\label{sec:orig}
 Todos los casos se calculan con la malla de la tabla~\ref{tab:malla}, con
@@ -561,6 +629,12 @@ debajo del equipo (abajo).}
         razones identificadas: la lectura del sensor depende de la zona del
         chip que genera el calor, y el 2D no recoge la constricción
         tridimensional.
+  \item La simulación en tiempo real muestra que el equipo necesita bastante
+        más de una hora para el equilibrio térmico. La meseta medida a los
+        pocos minutos de carga se debe a que el sistema limita la potencia, no
+        a un equilibrio. El enfriamiento presenta las mismas dos escalas de
+        tiempo (chip rápido, carcasa lenta) en el modelo y en la medida. Con
+        una malla 2,2 veces más fina los resultados cambian menos del 2\,\%.
   \item Todas las simulaciones se han prolongado hasta que las temperaturas de
         los sólidos variaban menos de \SI{0.03}{\celsius} en los últimos
         \SI{20}{s}, con el balance de energía cerrado (radiación + convección

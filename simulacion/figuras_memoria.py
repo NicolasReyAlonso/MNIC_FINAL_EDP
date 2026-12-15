@@ -148,8 +148,39 @@ def malla(tag):
     fig.savefig(f"{FIG}/malla_completa.png"); plt.close(fig)
 
 
+def validacion():
+    """Caso 'real' (capacidad termica real) frente a las medidas del usuario.
+    Las lecturas de Stats tienen resolucion de 1 minuto: se representan en el
+    centro del minuto con barra de error de +-0.5 min."""
+    d = np.loadtxt("serie_real.txt")
+    t = d[:, 0] / 60
+    tm = np.array([6, 7, 9, 10, 11, 12, 14, 17]) + 0.5   # 18:41 ... 18:52
+    Tm = np.array([76, 77, 77, 78, 63, 54, 46, 42])
+    fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+    ax[0].plot(t, d[:, 3], "C0", label="Modelo: SoC")
+    ax[0].plot(t, d[:, 7], "C1", label="Modelo: base (max)")
+    ax[0].plot(t, d[:, 9], "C2", label="Modelo: teclado (max)")
+    ax[0].errorbar(tm, Tm, xerr=0.5, fmt="ko", ms=4, capsize=2,
+                   label="Medida: sensor CPU (Stats)")
+    ax[0].axvline(11, color="gray", ls=":", lw=1)
+    ax[0].text(11.2, 28, "fin de la carga", fontsize=8, color="gray")
+    ax[0].set_xlabel("tiempo desde el inicio de la carga [min]"); ax[0].set_ylabel("T [°C]")
+    ax[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(0.0, 0.8)); ax[0].grid(alpha=.3)
+    i0 = np.argmin(abs(d[:, 0] - 660))
+    th = (d[i0:, 3] - 26) / (d[i0, 3] - 26)
+    ax[1].plot(t[i0:] - 11, th, "C0", label="Modelo: SoC")
+    ax[1].errorbar(tm[4:] - 11, (Tm[4:] - 26) / (Tm[3] - 26), xerr=0.5, fmt="ko",
+                   ms=4, capsize=2, label="Medida (normalizada con 78 °C)")
+    ax[1].set_xlabel("tiempo tras el fin de la carga [min]")
+    ax[1].set_ylabel(r"$(T-T_\infty)/(T_0-T_\infty)$")
+    ax[1].legend(fontsize=8); ax[1].grid(alpha=.3); ax[1].set_ylim(0, 1.05)
+    fig.tight_layout(); fig.savefig(f"{FIG}/validacion_real.png"); plt.close(fig)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "malla":
+    if sys.argv[1] == "validacion":
+        validacion()
+    elif sys.argv[1] == "malla":
         malla(sys.argv[2])
     elif sys.argv[1] == "serie":
         serie(sys.argv[2:])
